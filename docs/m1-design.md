@@ -21,7 +21,7 @@
 | 优秀样例 | exemplar，优秀方案样例（经验提炼来源，D13） |
 | 切块（chunk） | 解析后 markdown 按规则切出的最小检索单元 |
 | 来源引用（citation） | 切块的出处结构：哪份文档、哪个章节位置、第几块 |
-| Provider 任务标识 | MinerU 侧的 batch_id/task_id，仅在存储层保存、API 不外泄 |
+| Provider 任务标识 | MinerU 侧的 batch_id/task_id；仅文件详情响应调试可见，不作为对外 API 契约字段 |
 | 解析链路 | 上传 → MinerU 提交 → 轮询 → zip 下载解包 → 校验 → 入库 的总称 |
 
 ## 3. 疑点裁决（issue #1 疑点 1 / 2 / 4）
@@ -101,12 +101,12 @@ scripts/eval_retrieval.py # 检索评测脚本（§9.4）
 | GET | `/api/projects` | 项目列表 | 200 |
 | GET | `/api/projects/{pid}` | 项目详情（含文件汇总计数） | 200 |
 | PATCH | `/api/projects/{pid}` | 更新名称 / 需求文本 | 200 |
-| DELETE | `/api/projects/{pid}` | 删除项目（级联文件、切块、图片与磁盘产物） | 204 |
+| DELETE | `/api/projects/{pid}` | 删除项目（级联文件、切块、图片与磁盘产物；存在非终态文件时 409） | 204 |
 | POST | `/api/projects/{pid}/files` | multipart 上传文件，**创建即自动触发解析** | 202 |
 | GET | `/api/projects/{pid}/files` | 文件列表（含解析状态与计数） | 200 |
 | GET | `/api/projects/{pid}/files/{fid}` | 文件详情（解析状态、错误、产物路径） | 200 |
 | POST | `/api/projects/{pid}/files/{fid}/reparse` | 失败文件重新解析（§10.4） | 202 |
-| DELETE | `/api/projects/{pid}/files/{fid}` | 删除文件（级联切块、图片与磁盘产物） | 204 |
+| DELETE | `/api/projects/{pid}/files/{fid}` | 删除文件（级联切块、图片与磁盘产物；非终态 409） | 204 |
 | GET | `/api/projects/{pid}/files/{fid}/markdown` | 获取解析后 markdown 原文 | 200 |
 | GET | `/api/projects/{pid}/images` | 图片元数据列表 | 200 |
 | GET | `/api/projects/{pid}/images/{img_id}/content` | 图片二进制（`images/*` 按 content-type） | 200 |
@@ -128,7 +128,8 @@ POST /api/projects
 - `GET /api/projects` → `{"items": [Project…], "total": n}`，按 `created_at` 倒序。
 - `GET /api/projects/{pid}` 详情额外含：`{"files": {"total": n, "by_parse_status": {"completed": 2, …}}}`。
 - `PATCH` 请求体仅 `name` / `requirement_text`，均可选，至少一项；空 `name` 返回 422。
-- `DELETE`：service 层先删磁盘目录 `data/projects/{pid}/`（含在途解析任务先取消），再删库行（外键级联）。在途任务存在时返回 409 `project_busy`，不做强制删除（避免与解析协程竞争写盘）。
+- `DELETE`（项目）：项目内存在非终态解析文件（`pending/uploaded/submitted/parsing`）时返回 409 `project_busy`——不做强制删除，也不做「先取消再删」（避免与解析协程竞争写盘）；全终态时 service 层先删磁盘目录 `data/projects/{pid}/`，再删库行（外键级联）。
+- **被否**：显式「取消解析」端点（MVP 不做任务取消；用户等待终态后删除，单用户场景可接受）。
 
 #### 文件上传与解析
 
@@ -143,7 +144,9 @@ Content-Type: multipart/form-data
        "markdown_path": null, "created_at": "...", "updated_at": "..."}
 ```
 
-- 上传校验顺序：项目存在（404）→ `category` 合法（422 `invalid_category`）→ 文件名后缀白名单 `.pdf .doc .docx .ppt .pptx .jpg .jpeg .png`（415 `unsupported_type`）→ 大小 ≤ 200MB（413 `file_too_large`，MinerU 硬限）→ `MINERU_API_TOKEN` 已配置（503 `parse_unavailable`，文件仍入库为 `failed` 并说明，见 §10.1）。
+- 文件名净化：`original_filename` 一律取 `Path(...).name`（剥离任何路径成分，防目录穿越——Windows 上 `pathlib` 拼接绝对路径会整体替换基路径）；净化后为空 → 422 `invalid_filename`。落盘路径由系统生成的 `fid` 构成，文件名仅作展示名。
+- 上传校验顺序：项目存在（404）→ `category` 合法（422 `invalid_category`）→ 文件名后缀白名单 `.pdf .doc .docx .ppt .pptx .jpg .jpeg .png`（415 `unsupported_type`）→ 大小 ≤ 200MB（413 `file_too_large`，MinerU 硬限）。
+- `MINERU_API_TOKEN` 缺失**不拒绝上传**：文件正常入库（202），解析编排启动时发现 token 缺失 → 直接置 `failed(parse_unavailable)` 并推 SSE 失败事件（§10.1），配置后 reparse 即可。
 - 202 语义：文件已受理，解析异步进行；进度经 `GET …/files/{fid}` 与 SSE 获取。
 - 磁盘布局：源文件存 `data/projects/{pid}/files/{fid}/{original_filename}`；解析产物存 `data/projects/{pid}/files/{fid}/parsed/`（§10.5）。
 - **被否**：①显式「开始解析」端点（多一次交互；MVP 用户预期上传即解析）；②多文件合批提交 MinerU（单文件单 batch 失败隔离清晰、SSE 进度按文件粒度，且用户上传本身就是逐个动作）；③文件直传 URL 模式（MinerU URL 模式要求公网可访问地址，本地文件不可行——必须走 file-urls 上传流，§10.2）。
@@ -156,6 +159,11 @@ GET /api/projects/{pid}/files
                   "created_at": "…", "updated_at": "…"}]}
 ```
 
+- M1 不分页，全量返回（单用户数据量小；M2 若项目文件数增长再引入 limit/offset）。
+
+```http
+GET /api/projects/{pid}/files/{fid}
+
 ```http
 GET /api/projects/{pid}/files/{fid}
 → 200 {<同上条目字段>,
@@ -166,6 +174,8 @@ GET /api/projects/{pid}/files/{fid}
 ```
 
 - **被否**：`GET /files/{fid}/chunks` 切块列表端点（调试可用 `sqlite3` CLI 直查 + `search` 端点覆盖，控制 API 面积）。
+
+- `DELETE`（文件）：`parse_status` 为非终态（`pending/uploaded/submitted/parsing`）时返回 409 `file_busy`（解析在途或排队；MVP 不做取消，与项目删除语义一致）；终态时删库行（级联切块、图片）与磁盘目录 `data/projects/{pid}/files/{fid}/`。
 
 #### markdown / 图片 / 检索
 
@@ -206,11 +216,10 @@ POST /api/projects/{pid}/search
 | HTTP | code | 场景 |
 |------|------|------|
 | 404 | `project_not_found` / `file_not_found` / `image_not_found` | 路径资源不存在 |
-| 409 | `parse_not_completed` / `project_busy` / `parse_not_failed` | markdown 未就绪 / 项目有在途任务 / reparse 目标非 failed |
+| 409 | `parse_not_completed` / `project_busy` / `file_busy` / `parse_not_failed` | markdown 未就绪 / 项目有非终态文件 / 文件解析非终态 / reparse 目标非 failed |
 | 413 | `file_too_large` | 上传超 200MB |
 | 415 | `unsupported_type` | 后缀不在白名单 |
-| 422 | `invalid_category` / `validation_error` | 枚举非法 / pydantic 校验失败 |
-| 503 | `parse_unavailable` | `MINERU_API_TOKEN` 未配置 |
+| 422 | `invalid_category` / `invalid_filename` / `validation_error` | 枚举非法 / 文件名净化后为空 / pydantic 校验失败 |
 | 500 | `internal_error` | 未预期异常（记录日志，不泄漏栈） |
 
 FastAPI 全局 exception handler 输出上述格式；pydantic `RequestValidationError` 映射为 422 `validation_error`。
@@ -245,7 +254,7 @@ data: <单行 JSON payload>
 - **错误语义**：解析失败是业务事件（`file.parse.failed`），不是 SSE 连接错误；连接级异常直接断流，客户端重连即可。服务端不发送 `event: error`。
 - **重连**：客户端重连后收到新 `connected` 快照；`Last-Event-ID` 头被忽略（id 仅用于连接内排序去重）。断线期间错过的事件不做补偿——状态以 REST 为准。
 - **投递语义**：进程内 `asyncio.Queue` 广播，尽力而为（at-most-once）；未订阅连接期间发生的状态变化由 `connected` 快照兜底可见。
-- **生命周期**：项目删除时该流发送 `connected`-前可用的最后事件后关闭；服务关闭时流随进程终止（客户端重连得到连接拒绝，属预期）。
+- **生命周期**：项目删除（仅全终态允许，§5.3）后该事件流由服务端关闭；服务关闭时流随进程终止（客户端重连得到连接拒绝，属预期）。
 - 开发注意：`uvicorn --reload` 会随代码变更重启进程并中断在途解析（由启动对账恢复，§10.3）；长解析验证时用不带 reload 的启动方式。
 
 ## 7. SQLite 表结构（待定清单 #2 / D15）
@@ -253,21 +262,19 @@ data: <单行 JSON payload>
 ### 7.1 设计决策
 
 - **T-1 决策**：SQLite 单库 `data/solution_writer.db`，M1 五组对象：`projects` / `source_files` / `chunks`(+FTS) / `images` / `app_meta`。WAL 模式 + 外键开启。
-- **T-2 决策**：主键用 `uuid4().hex` 文本（`chunks` 除外，用 INTEGER rowid 作为 FTS5 外部内容锚点）。UUID 避免 SQLite 自增锁与合并冲突，且 ID 可在创建前生成（落盘路径可先定）。
+- **T-2 决策**：主键用 `uuid4().hex` 文本（`chunks` 除外，用 INTEGER rowid 作为 FTS5 外部内容锚点）。UUID 避免 SQLite 自增锁与合并冲突，且 ID 可在创建前生成（落盘路径可先定）。被否：自增整数主键（ID 须先落库才能定磁盘路径，且导入/合并不便）。
 - **T-3 决策**：FTS5 采用**外部内容表**（`content='chunks'`）+ 三触发器同步（已在本机 SQLite 3.50.4 验证 MATCH/LIKE/删除/integrity-check 全通过）。支持 `DELETE` 级联后索引一致（文件重解析、删除项目场景必需）。
   - 被否：①contentless（`content=''`）——3.43 前不支持删除，且依赖 `contentless_delete` 增加理解成本；②`detail=none`——失去短语查询能力；③独立 chunks 元数据表 + FTS 仅存文本再 JOIN——外部内容表本身就是该方案，无需双表。
-- **T-4 决策**：时间戳一律 `TEXT` ISO8601 UTC（`YYYY-MM-DDTHH:MM:SSZ`）。SQLite 无原生日期类型，文本 ISO 格式可比较可排序。
+- **T-4 决策**：时间戳一律 `TEXT` ISO8601 UTC（`YYYY-MM-DDTHH:MM:SSZ`）。SQLite 无原生日期类型，文本 ISO 格式可比较可排序。被否：REAL/INTEGER 时间戳（机器友好但直查库调试时不可读）。
 - **T-5 决策**：MinerU 标识（`mineru_batch_id`/`mineru_task_id`）存 `source_files` 列但不进 API 契约（§5.3 详情响应仅调试可见）。理由：§10.6 Provider 抽象要求 MinerU 概念不泄漏到上层；列留存供故障排查与进程重启恢复轮询（§10.3）。
 - **T-6 决策**：参数表 / 章节表 / 经验条目表**不在 M1 建**（M2 设计给出），但 M1 表已为其预留兼容点：`projects` 可平移加 `status` 列；`chunks.citation` 字段组合（§8.3）即 D12 参数溯源的出处结构；`images.chapter_hint` 支撑 D7 按章节归组。迁移机制（§7.3）保证加列平滑。
 
 ### 7.2 DDL（可执行）
 
-> 交付于 `src/solution_writer/migrations/000_init.sql`，启动时按 §7.3 执行。以下为本机 SQLite 3.50.4 验证过的等价 DDL。
+> 交付于 `src/solution_writer/migrations/000_init.sql`，启动时按 §7.3 执行。连接级 PRAGMA（WAL 等）由 `db.py` 在**事务外**设置、不写入迁移文件——`PRAGMA journal_mode` 不能在事务内执行，与「每文件一个事务」的迁移执行器冲突。以下 DDL 已在本机 SQLite 3.50.4 文件库逐字执行验证（触发器 / 级联 / CHECK）。
 
 ```sql
 -- 000_init.sql
-PRAGMA journal_mode = WAL;
-
 CREATE TABLE projects (
     id                TEXT PRIMARY KEY,              -- uuid4 hex
     name              TEXT NOT NULL,
@@ -317,7 +324,7 @@ CREATE TABLE chunks (
     UNIQUE (source_file_id, chunk_index)
 );
 CREATE INDEX idx_chunks_project ON chunks(project_id);
-CREATE INDEX idx_chunks_file ON chunks(source_file_id);
+-- source_file_id 前缀查询已由 UNIQUE (source_file_id, chunk_index) 覆盖，不单建索引
 
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
     text,                                          -- trigram 模式读 chunks.text
@@ -363,8 +370,8 @@ CREATE TABLE app_meta (                            -- 运行期键值：FTS 分�
 
 ### 7.3 迁移与访问约定
 
-- **迁移机制**：`PRAGMA user_version` 记录库内版本；`migrations/` 下顺序 SQL 文件（`000_init.sql`、`001_*.sql`…），`db.py` 启动时依次执行未应用者（每文件一个事务）。jieba 切换是唯一预期的大迁移（§9.3），表现为新增 `001_jieba.sql`（加 `text_tokenized` 列 + 重建 FTS）。
-- **连接管理**：`sqlite3` 同步驱动；FastAPI 路由用 `def`（线程池）+ `threading.local` 每线程连接；解析后台协程的 DB 操作经 `asyncio.to_thread` 走同一入口。每连接 `PRAGMA foreign_keys = ON`（WAL 是库级持久属性）。
+- **迁移机制**：`PRAGMA user_version` 记录库内版本；`migrations/` 下顺序 SQL 文件（`000_init.sql`、`001_*.sql`…），`db.py` 启动时依次执行未应用者（每文件一个事务；迁移文件内不写 PRAGMA）。jieba 切换是唯一预期的大迁移（§9.3），表现为新增 `001_jieba.sql`（加 `text_tokenized` 列 + 重建 FTS）。
+- **连接管理**：`sqlite3` 同步驱动；FastAPI 路由用 `def`（线程池）+ `threading.local` 每线程连接；解析后台协程的 DB 操作经 `asyncio.to_thread` 走同一入口。每连接设置 `PRAGMA foreign_keys = ON` 与 `PRAGMA busy_timeout = 5000`（WAL 下读写并发的写锁等待兜底）；`PRAGMA journal_mode = WAL` 为库级持久属性，`db.py` 在库创建/迁移前（事务外）设置一次即可，重复设置幂等。
 - **并发模型**（配合裁决 3.3）：WAL 支持并发读 + 单写；写操作短事务（repository 层不做跨语句长事务，解析编排的批量写入放在单个事务内完成）。
 - **隔离**：SQL 只存在于 `repositories/` 与 `migrations/`（D15）；service/api 层只见 repository 接口。
 
@@ -381,8 +388,8 @@ CREATE TABLE app_meta (                            -- 运行期键值：FTS 分�
 1. 解析 `full.md` 标题树（ATX 标题 `#`–`####`；`#####` 及更深并入当前节，不新增层级）。
 2. 每个标题节内按段落（空行分隔）聚合：**目标块长 400–800 中文字符**，超过 1000 字符的段落按句子边界（`。！？`）切分后重组。
 3. 表格独立成块（不与段落混合）；超过 1000 字符的表格按行切分，块尾标注 `[表格分片 i/n]`。
-4. 图片引用行（`![…](images/…)`)不产生文本块；图片实体由 zip `images/` 目录登记进 `images` 表。
-5. 短节（全文 < 50 字符）并入前一块（`heading_path` 沿用前块）；文档首个短节保留为独立块。
+4. 图片引用行（独立成行的 `![…](images/…)` 与段落内行内引用）不进入文本块——独立行整行剔除，行内引用剔除引用本身、保留段落其余文本；图片实体由 zip `images/` 目录登记进 `images` 表。
+5. 短节（节内容 < 50 字符）并入前一块（`heading_path` 沿用前块）；文档首个短节保留为独立块。
 6. 无标题文档整体视为一个隐式节，按规则 2 聚合。
 7. 块字段：`heading_path`（`>` 连接的标题链）、`chunk_index`（文件内 0 起）、`char_start/char_end`（在 full.md 中的区间）、`page_numbers`（对齐结果，逗号分隔）。
 
@@ -414,6 +421,7 @@ citation_display = "[来源: {category中文}/{original_filename} > {heading_pat
 
 - `category中文` 映射：project_material→项目资料、template→模板、exemplar→优秀样例。
 - 展示串面向 LLM 提示词与前端直接渲染；结构化字段供 M2 参数表存「来源出处」（D12）。
+- 被否：仅展示串（M2 参数溯源需要结构化字段入库）；仅结构化对象（LLM 提示词需要即读即用的引用串）。
 
 ## 9. FTS5 检索设计与中文验证方案（关联待定 #3）
 
@@ -446,7 +454,7 @@ FTS5 无现成 jieba tokenizer（Python 标准库 `sqlite3` 不暴露 FTS5 自�
 
 **语料**：真实中文技术文档 2–3 份（含参数表与章节结构，建议 1 份 PDF + 1 份 Word），经完整链路入库。
 
-**查询集**：30 条，三类各 10 条——①中文术语（≥3 字，如「核心交换机」「消防联动」）；②中文短词（2 字，如「带宽」「工期」）；③型号/数字参数（如「S12700E」「90 天」）。每条标注期望命中的文件与章节（`queries.json`：`{id, query, expect_file, expect_heading}`）。
+**查询集**：30 条，三类各 10 条——①中文术语（≥3 字，如「核心交换机」「消防联动」）；②中文短词（2 字，如「带宽」「工期」）；③型号/数字参数（如「S12700E」「90 天」）。每条标注期望命中的文件与章节（`queries.json`：`{id, query, expect_file, expect_heading}`）；「期望块」定义为 `expect_heading` 章节内的任意切块，命中即算（不做块级标注）。
 
 **指标与达标线**（`scripts/eval_retrieval.py` 输出逐条命中与汇总）：
 
@@ -476,6 +484,7 @@ Base `https://mineru.net/api/v4`，`Authorization: Bearer {token}`，业务包�
                                 "language": "ch", "enable_formula": true, "enable_table": true}
    → data.batch_id + data.file_urls[0]（预签名上传地址）
 ② PUT  <file_urls[0]>          文件原始字节（无鉴权头）→ parse_status: uploaded
+                               （唯一规则：uploaded = PUT 完成；申请链接成功后仍是 pending，见 §10.3 迁移表）
 ③ 轮询 GET /extract-results/batch/{batch_id}
    → data.extract_result[0]: {task_id, state, file_name, full_zip_url,
                               err_code, err_msg, extract_progress{extracted_pages, total_pages}}
@@ -486,26 +495,31 @@ Base `https://mineru.net/api/v4`，`Authorization: Bearer {token}`，业务包�
 - 单任务查询 `GET /extract/task/{task_id}` 保留不用（batch 轮询已覆盖；少一条代码路径）。
 - **单文件单 batch**：batch 上限 200 文件是批量场景能力，本项目逐个上传天然单文件；失败隔离与 SSE 进度粒度因此最简（§5.3 被否项②）。
 - 超时基线：HTTP 请求超时 30s（读 120s）、上传 300s、下载 300s（对齐官方 SDK 取值）；轮询节奏见 §10.3。
-- 限制（官方口径）：单文件 ≤ 200MB、≤ 600 页；上传链接申请时带完整文件名（含后缀）以提高校验成功率。
+- 限制（官方教程口径）：单文件 ≤ 200MB、≤ 600 页，免费额度 2000 页/日（政策性数字实现期以官方文档复核；超限统一由 §10.4 的 `file_too_large` / `page_limit_exceeded` / `quota_exceeded` 兜底，不影响设计结构）；上传链接申请时带完整文件名（含后缀）以提高校验成功率。
 
 ### 10.3 解析状态机与轮询
 
-`source_files.parse_status` 迁移（单向，除 failed 可 reparse 外不可逆）：
+`source_files.parse_status` **迁移表**（唯一权威定义；单向，除 reparse 外不可逆）：
 
-```
-pending ──①成功──> uploaded ──检测到任务──> submitted ──running──> parsing ──done+校验通过──> completed
-   │                   │                (uploading/pending)           (converting 亦视作 parsing)
-   └───────────────────┴────────────────────┴──────────────────────────────┴──> failed（任何一步失败）
-```
+| 前状态 | 事件 | 后状态 |
+|--------|------|--------|
+| pending | 上传链接申请 + PUT 完成 | uploaded |
+| uploaded | MinerU 检测到任务（轮询返回 uploading/pending） | submitted |
+| submitted | MinerU running / converting（视作解析中） | parsing |
+| parsing | done + zip 下载解包校验通过（§10.5） | completed |
+| pending / uploaded / submitted / parsing | 任一步失败（§10.4 三类场景） | failed |
+| failed | `POST …/reparse`（重走全流程，生成新 batch_id 覆写） | pending |
 
-MinerU state → 本地状态映射：`waiting-file→uploaded（已 PUT 完成，等检测）`；`uploading/pending→submitted`；`running/converting→parsing`；`done→completed`（下载解包校验通过后）；`failed→failed`。
+- 状态时点唯一规则：**`uploaded` = 文件字节已 PUT 到预签名地址完成**；申请链接成功（`mineru_batch_id` 落库）后文件仍是 `pending`。
+- MinerU state → 本地状态映射：`waiting-file→uploaded`（PUT 完成、等检测）；`uploading/pending→submitted`；`running/converting→parsing`；`done→completed`（校验通过后）；`failed→failed`。
 
 - **轮询节奏**：间隔 3s 起，每次 ×1.5，封顶 15s；单文件轮询上限 `max_poll_seconds=1800`（默认，可配置；对齐官方 SDK 默认 1800s）。
 - **互斥**（裁决 3.3）：每项目一把 `asyncio.Lock`，同一项目同时最多一个文件在解析；其余文件保持 `pending` 等锁。
-- **进程重启对账**（startup hook）：扫描 `parse_status IN ('uploaded','submitted','parsing')` 的文件——
-  - 有 `mineru_batch_id`（申请链接成功即落库，早于 PUT）→ **恢复轮询**（用存量 batch_id 续查，不动 MinerU 侧任务、不重复消耗额度）；
-  - 无 batch_id（中断在申请链接前）→ 置 `failed(interrupted)`，提示 reparse。
-  - 被否：不恢复、一律置失败（MinerU 侧任务仍在跑，重新提交是纯额度浪费）。
+- **进程重启对账**（startup hook）：扫描全部非终态文件，按迁移表唯一裁决——
+  - `uploaded / submitted / parsing`（PUT 已确认完成，必然已有 batch_id）→ **恢复轮询**：用存量 batch_id 续查，不动 MinerU 侧任务、不重复消耗额度；
+  - `pending`（未确认 PUT：等锁排队、中断在申请链接前或 PUT 中断）→ **重新触发解析流程**（与其他任务一起竞争项目锁，新 batch_id 覆写旧值）；被遗弃的旧 batch 若从未收到文件（waiting-file）不消耗解析额度，可安全置之不理；
+  - `completed / failed` → 跳过。
+  - 被否：①一律置 `failed(interrupted)`（等锁文件从未开始解析，置失败语义错误且强迫用户逐个重试）；②对 pending 恢复存量 batch 轮询（PUT 未确认完成，可能对空 batch 空轮询至超时，白占互斥锁半小时）。
 - 解析协程日志：每文件一条结构化日志（batch_id、状态迁移序列、耗时），落 `data/logs/ingest.log`（gitignored）。
 
 ### 10.4 兜底策略（三类场景）
@@ -633,7 +647,7 @@ def search_project_files(query: str, top_k: int = 5, category: str = "") -> list
 | 图片引用与文件可定位 | §8.2 chapter_hint、§7 images 表、§5.3 images 端点 |
 | 全程 API 可验证、无需前端 | §5 全部端点 + §6 SSE（curl 即可消费） |
 
-实现切分建议（纵向切片，每步可验证）：①迁移 + repository + 项目/文件 CRUD → ②MinerUProvider + 解析编排（先通 happy path）→ ③切块 + FTS 入库 + search → ④SSE 事件流 → ⑤兜底场景 + 对账 → ⑥检索评测脚本跑达标线。
+实现切分建议（纵向切片，每步可验证）：①迁移 + repository + 项目/文件 CRUD（先在**文件库**上跑迁移冒烟，覆盖 WAL/事务交互）→ ②MinerUProvider + 解析编排（先通 happy path）→ ③切块 + FTS 入库 + search（queries.json 与评测脚本骨架同步落地，先验证 §9.4 指标可计算）→ ④SSE 事件流 → ⑤兜底场景 + 启动对账 → ⑥检索评测跑达标线。
 
 ## 14. 待用户确认事项汇总
 
