@@ -1,6 +1,6 @@
 # M1 详细设计：资料摄取链路
 
-> 状态：**草案**（裁决项 3.1–3.3 标注「待用户确认」，其余决策可直接实施）。
+> 状态：**已确认**（三条裁决经用户确认于 2026-12-28，已增补 [decisions.md](decisions.md) D24–D26；其余决策可直接实施）。
 > 依据：[decisions.md](decisions.md) D1–D21 · [workflow.md](workflow.md) 阶段 0 · [roadmap.md](roadmap.md) M1 与待定清单。
 > 覆盖 roadmap 待定清单 **#1（API 形状与 SSE）、#2（SQLite 表结构）、#6（切块与来源引用）、#8（MinerU 集成）**，并给出 #3（FTS5 中文检索实测）的可执行验证方案。
 > 关联：issue #1（需求理解与疑点）、issue #2（本设计任务的 Agent Brief）。
@@ -24,36 +24,36 @@
 | Provider 任务标识 | MinerU 侧的 batch_id/task_id；仅文件详情响应调试可见，不作为对外 API 契约字段 |
 | 解析链路 | 上传 → MinerU 提交 → 轮询 → zip 下载解包 → 校验 → 入库 的总称 |
 
-## 3. 疑点裁决（issue #1 疑点 1 / 2 / 4）
+## 3. 疑点裁决（issue #1 疑点 1 / 2 / 4，已确认）
 
-> 每条给出建议决策、理由与被否选项。**均为「待用户确认」状态**：用户确认后另行增补 `docs/decisions.md` 条目（本设计不代改权威记录）。确认前实现按建议决策进行。
+> 三条裁决于 2026-12-28 经用户确认（裁决 1、2 修订了本设计初稿的建议），已增补 [decisions.md](decisions.md) D24–D26。
 
-### 3.1 疑点 1：「需求」实体未定义
+### 3.1 疑点 1：「需求」实体未定义 → **「需求」不是独立实体（D24）**
 
-**建议决策：需求是项目级自由文本字段（`projects.requirement_text`），随项目入库；不走 FTS5 检索库。**
+**用户裁决：方案文档（如「特高压组塔方案」）依赖项目资料编写；项目 = 写作目标（名称）+ 项目资料集，不存在独立的「需求」实体。**
 
-- 理由：需求文本是参数确认、大纲生成、每章写作都**直接整篇引用**的核心短输入（通常几百至几千字），一次注入优于检索；`workflow.md` 阶段 2/3 的上下文清单中「需求」始终在写作上下文里，不满足「大体量内容按需检索」的注入排除条件（D9 的检索优先原则针对资料/模板/经验，不针对需求）。若切块入库：需求改写后需重建索引，且与项目资料混在同一检索空间，写作智能体可能「检索不到就在场的」需求文本，产生不必要的检索不确定性。
-- 项目创建即填写（`POST /api/projects`），支持后续 `PATCH` 修改；M2 修改需求文本是否触发已写章节「待复核」参照参数变更机制（D12）在 M2 设计中裁决。
-- 被否选项：①并入项目资料走检索（见上，检索引入不确定性且需求必须全程在场）；②独立 `requirements` 表（单项目单需求，MVP 无版本化诉求，独立表是过度建模；需求历史版本 v2 再议）。
-- 影响：`projects` 表含 `requirement_text` 列（§7）；无需求相关的独立 API 资源。
+- 设计落地：`projects` 表只设 `name`（即写作目标，如「特高压组塔方案」），**不设需求文本字段**；`POST /api/projects` 请求体仅 `name`。D2 的「需求输入」阶段即「创建项目 + 上传项目资料」；`workflow.md` 阶段 2/3 上下文清单中的「项目需求」由**项目名称 + 项目资料（经检索）**承担，M2 上下文构成策略（待定 #4）按此口径执行。
+- 若 M2 发现需要更丰富的目标描述（方案类型、客户名等），在 M2 设计中以项目字段扩展，不回退为需求实体。
+- 被否：独立需求文本字段（设计初稿建议，被用户裁决取代）；独立 `requirements` 表。
 
-### 3.2 疑点 2：模板之外的图片来源边界
+### 3.2 疑点 2：模板之外的图片来源边界 → **资料图片可用于正文（D25，扩展 D7 适用范围）**
 
-**建议决策：MVP 中图片点击替换（D7）仅适用模板（template）解析出的图片；项目资料图片落盘入库、可被检索工具返回引用信息，但不可被写作智能体插入正文；自由起草路径下正文不生成图片占位，图片由用户手动上传（M3 交互，M1 只保证模型可扩展）。**
+**用户裁决：项目材料中的图片可以用于方案中。写作时模型根据检索上下文推测范围内的图片是否可替换模板中的图片：可以则用被检索文档中的图片，否则用模板中的图片；内容生成完成后，用户可根据相关内容自行上传图片修改替换。**
 
-- 理由：D7 原文限定「模板图片按章节提取入库」——替换的语义是「把模板里的旧图换成新图」，前提是图片在模板中有明确的章节位置；资料图片没有这种位置语义（一段资料图被哪个章节引用是写作时才知道的事），强行入正文需要图片位置锚定与相关性判断，超出 MVP。资料图片仍完整入库（元数据 + 文件），检索工具返回的 citation 可携带图片信息，供写作智能体在正文中**文字引用**（如「见资料图 X」）或 M3 阶段人工插入。
-- 自由起草无模板，正文图片占位来源只能是用户上传；M1 的 `images.source` 字段已预留 `user_upload` 取值（§7），M3 增加上传交互时无需迁移表结构。
-- 被否选项：①资料图片入正文可替换（位置锚定复杂，v2 评估）；②自由起草 AI 生成图片占位（需求明确不做，AI 生成图片不涉及）。
-- 影响：`images` 表 `source` 字段取值 `parsed` / `user_upload`；`chapter_hint` 仅模板图片填充（§8 切块时按标题路径归组）。
+- 设计落地（M1 承担数据支撑；替换判断策略属 M2 提示词与上下文构成，待定 #4）：
+  - 切块与图片建立归属关联：`images.chunk_id`（§7、§8）——图片归属于包含/紧邻其引用的切块；
+  - 检索命中（REST search 与 Toolkit 工具）返回切块关联的图片元数据（§5.3、§11），写作智能体据此感知可用图片并在正文中引用 markdown 图片；
+  - 模板图片的章节归组不再单设字段，由切块 `heading_path` 派生（§8.2），支撑 D7 按章节提取；
+  - `images.source` 保留 `parsed` / `user_upload` 取值——M3 的「用户上传替换任意正文图片」直接复用，无需迁移。
+- D7 的点击替换（上传 / 保留 / 删除）适用范围扩展至**所有正文图片**，不限于模板图片（D25）。
+- 被否：资料图片仅可检索不可入正文（设计初稿建议，被用户裁决取代）。
 
-### 3.3 疑点 4：并发与单用户假设
+### 3.3 疑点 4：并发与单用户假设 → **按建议确认（D26）**
 
-**建议决策：显式声明两条假设——①单用户本地部署（绑定 127.0.0.1，无鉴权）；②项目级任务互斥：同一项目同时最多 1 个在途解析任务（M1）/ 1 条写作流水线（M2），不同项目之间可并行。**
+**用户裁决：同意项目级互斥，不同项目可并行。完整假设：①单用户本地部署（绑定 127.0.0.1，无鉴权）；②项目级任务互斥：同一项目同时最多 1 个在途解析任务（M1）/ 1 条写作流水线（M2），不同项目之间可并行。**
 
-- 理由：产品形态是个人写作工具，本地单进程部署；流水线中的确认环节（D2/D3）本身就是单用户节奏。项目级互斥的粒度足够：用户极少同时推进两个项目，即便同时推进，解析/写作互不干扰。显式声明避免后期为多用户改造状态机与存储层。
 - 对设计的影响：API 无鉴权、无乐观锁/并发控制字段；SSE 按项目一条事件流（§6）；M1 用进程内 `asyncio.Lock`（每项目一把）实现解析互斥，不落库；SQLite 单写者模型与该假设天然匹配（§7.3）。
-- 被否选项：①多用户鉴权（MVP 无需求，引入用户模型牵连所有表）；②全局任务串行队列（多项目并行无害，不必要的吞吐损失）；③数据库级任务锁表（进程单实例，内存锁足够，落库是分布式做法的过度移植）。
-- 影响：§5（无鉴权中间件）、§6（事件流粒度）、§10（每项目解析互斥锁）。
+- 被否：多用户鉴权（MVP 无需求，引入用户模型牵连所有表）；全局任务串行队列（多项目并行无害，不必要的吞吐损失）；数据库级任务锁表（进程单实例，内存锁足够，落库是分布式做法的过度移植）。
 
 ## 4. 总体模块结构
 
@@ -97,10 +97,10 @@ scripts/eval_retrieval.py # 检索评测脚本（§9.4）
 
 | 方法 | 路径 | 语义 | 成功码 |
 |------|------|------|--------|
-| POST | `/api/projects` | 创建项目（含需求文本，裁决 3.1） | 201 |
+| POST | `/api/projects` | 创建项目（名称即写作目标，裁决 3.1） | 201 |
 | GET | `/api/projects` | 项目列表 | 200 |
 | GET | `/api/projects/{pid}` | 项目详情（含文件汇总计数） | 200 |
-| PATCH | `/api/projects/{pid}` | 更新名称 / 需求文本 | 200 |
+| PATCH | `/api/projects/{pid}` | 更新名称 | 200 |
 | DELETE | `/api/projects/{pid}` | 删除项目（级联文件、切块、图片与磁盘产物；存在非终态文件时 409） | 204 |
 | POST | `/api/projects/{pid}/files` | multipart 上传文件，**创建即自动触发解析** | 202 |
 | GET | `/api/projects/{pid}/files` | 文件列表（含解析状态与计数） | 200 |
@@ -119,15 +119,15 @@ scripts/eval_retrieval.py # 检索评测脚本（§9.4）
 
 ```http
 POST /api/projects
-{"name": "XX 园区网络改造", "requirement_text": "客户现有网络…（自由文本，可空）"}
-→ 201 {"id": "<uuid4hex>", "name": "...", "requirement_text": "...",
+{"name": "特高压组塔方案"}
+→ 201 {"id": "<uuid4hex>", "name": "特高压组塔方案",
        "created_at": "2026-12-28T14:00:00Z", "updated_at": "..."}
 ```
 
-- `name` 必填非空；`requirement_text` 可空字符串（裁决 3.1）。
+- `name` 必填非空，即写作目标（裁决 3.1：无独立需求实体，方案依据项目资料编写）。
 - `GET /api/projects` → `{"items": [Project…], "total": n}`，按 `created_at` 倒序。
 - `GET /api/projects/{pid}` 详情额外含：`{"files": {"total": n, "by_parse_status": {"completed": 2, …}}}`。
-- `PATCH` 请求体仅 `name` / `requirement_text`，均可选，至少一项；空 `name` 返回 422。
+- `PATCH` 请求体仅 `name`；空 `name` 返回 422。
 - `DELETE`（项目）：项目内存在非终态解析文件（`pending/uploaded/submitted/parsing`）时返回 409 `project_busy`——不做强制删除，也不做「先取消再删」（避免与解析协程竞争写盘）；全终态时 service 层先删磁盘目录 `data/projects/{pid}/`，再删库行（外键级联）。
 - **被否**：显式「取消解析」端点（MVP 不做任务取消；用户等待终态后删除，单用户场景可接受）。
 
@@ -188,7 +188,7 @@ GET /api/projects/{pid}/files/{fid}/markdown
 GET /api/projects/{pid}/images
 → 200 {"items": [{"id": "…", "source_file_id": "…", "zip_entry_name": "images/abc.jpg",
                   "width": 800, "height": 600, "page_no": 3,
-                  "chapter_hint": "3.2 网络拓扑",   # 仅模板图片非空（裁决 3.2）
+                  "chunk_id": "…",                  # 归属切块（章节语义经切块 heading_path 派生）；可为 null
                   "source": "parsed", "created_at": "…"}]}
 GET /api/projects/{pid}/images/{img_id}/content
 → 200 image/jpeg（磁盘 `stored_path` 文件内容）
@@ -201,10 +201,13 @@ POST /api/projects/{pid}/search
                  "original_filename": "需求书.pdf", "heading_path": "2.1 网络架构",
                  "chunk_index": 5, "page_numbers": "3,4",
                  "citation": "[来源: 项目资料/需求书.pdf > 2.1 网络架构 > #5]",
-                 "text": "本项目采用…核心交换机 S12700E-8…", "score": 0.47}]}
+                 "text": "本项目采用…核心交换机 S12700E-8…", "score": 0.47,
+                 "images": [{"id": "…", "zip_entry_name": "images/topo.png",
+                             "width": 800, "height": 600}]}]}
 ```
 
 - `query` 必填非空；`top_k` 默认 5、上限 20；`category` 可选过滤（枚举同上传）。score 为 `-bm25` 越大越相关（§9.2）。
+- 每个命中附带其关联图片元数据（经 `images.chunk_id`，裁决 3.2）——写作智能体据此感知可用资料图片；正文是否插入/替换图片的策略在 M2 提示词设计中定（待定 #4）。无关联图片时 `images` 为空数组。
 - 该端点与 Toolkit 工具共用同一 service 函数（§11），M1 全程可用它验证检索命中（roadmap M1 验收）。
 
 ### 5.4 错误响应（统一格式）
@@ -267,7 +270,7 @@ data: <单行 JSON payload>
   - 被否：①contentless（`content=''`）——3.43 前不支持删除，且依赖 `contentless_delete` 增加理解成本；②`detail=none`——失去短语查询能力；③独立 chunks 元数据表 + FTS 仅存文本再 JOIN——外部内容表本身就是该方案，无需双表。
 - **T-4 决策**：时间戳一律 `TEXT` ISO8601 UTC（`YYYY-MM-DDTHH:MM:SSZ`）。SQLite 无原生日期类型，文本 ISO 格式可比较可排序。被否：REAL/INTEGER 时间戳（机器友好但直查库调试时不可读）。
 - **T-5 决策**：MinerU 标识（`mineru_batch_id`/`mineru_task_id`）存 `source_files` 列但不进 API 契约（§5.3 详情响应仅调试可见）。理由：§10.6 Provider 抽象要求 MinerU 概念不泄漏到上层；列留存供故障排查与进程重启恢复轮询（§10.3）。
-- **T-6 决策**：参数表 / 章节表 / 经验条目表**不在 M1 建**（M2 设计给出），但 M1 表已为其预留兼容点：`projects` 可平移加 `status` 列；`chunks.citation` 字段组合（§8.3）即 D12 参数溯源的出处结构；`images.chapter_hint` 支撑 D7 按章节归组。迁移机制（§7.3）保证加列平滑。
+- **T-6 决策**：参数表 / 章节表 / 经验条目表**不在 M1 建**（M2 设计给出），但 M1 表已为其预留兼容点：`projects` 可平移加 `status` 列；`chunks.citation` 字段组合（§8.3）即 D12 参数溯源的出处结构；`images.chunk_id` 归属关联支撑 D7 按章节归组与 D25 图片引用。迁移机制（§7.3）保证加列平滑。
 
 ### 7.2 DDL（可执行）
 
@@ -276,11 +279,10 @@ data: <单行 JSON payload>
 ```sql
 -- 000_init.sql
 CREATE TABLE projects (
-    id                TEXT PRIMARY KEY,              -- uuid4 hex
-    name              TEXT NOT NULL,
-    requirement_text  TEXT NOT NULL DEFAULT '',      -- 疑点 1 裁决：需求为项目字段（3.1）
-    created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    id          TEXT PRIMARY KEY,                    -- uuid4 hex
+    name        TEXT NOT NULL,                       -- 写作目标，如「特高压组塔方案」（3.1：无需求实体）
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 
 CREATE TABLE source_files (
@@ -354,9 +356,11 @@ CREATE TABLE images (
     width           INTEGER,
     height          INTEGER,
     page_no         INTEGER,
-    chapter_hint    TEXT NOT NULL DEFAULT '',        -- 模板图片所属章节（3.2 / D7）
+    chunk_id        INTEGER REFERENCES chunks(id) ON DELETE SET NULL,
+                    -- 归属切块（3.2：检索命中返回关联图片；章节归组由切块 heading_path 派生）
+                    -- 未被任何 markdown 引用的图片为 NULL
     source          TEXT NOT NULL DEFAULT 'parsed'
-                    CHECK (source IN ('parsed', 'user_upload')),   -- 3.2：M3 手动上传预留
+                    CHECK (source IN ('parsed', 'user_upload')),   -- 3.2：M3 手动上传替换预留
     created_at      TEXT NOT NULL
 );
 CREATE INDEX idx_images_project ON images(project_id);
@@ -388,7 +392,7 @@ CREATE TABLE app_meta (                            -- 运行期键值：FTS 分�
 1. 解析 `full.md` 标题树（ATX 标题 `#`–`####`；`#####` 及更深并入当前节，不新增层级）。
 2. 每个标题节内按段落（空行分隔）聚合：**目标块长 400–800 中文字符**，超过 1000 字符的段落按句子边界（`。！？`）切分后重组。
 3. 表格独立成块（不与段落混合）；超过 1000 字符的表格按行切分，块尾标注 `[表格分片 i/n]`。
-4. 图片引用行（独立成行的 `![…](images/…)` 与段落内行内引用）不进入文本块——独立行整行剔除，行内引用剔除引用本身、保留段落其余文本；图片实体由 zip `images/` 目录登记进 `images` 表。
+4. 图片引用行（独立成行的 `![…](images/…)` 与段落内行内引用）不进入文本块——独立行整行剔除，行内引用剔除引用本身、保留段落其余文本；图片实体由 zip `images/` 目录登记进 `images` 表，并**归属当前切块**（填 `images.chunk_id`；未被任何引用的图置 NULL）。
 5. 短节（节内容 < 50 字符）并入前一块（`heading_path` 沿用前块）；文档首个短节保留为独立块。
 6. 无标题文档整体视为一个隐式节，按规则 2 聚合。
 7. 块字段：`heading_path`（`>` 连接的标题链）、`chunk_index`（文件内 0 起）、`char_start/char_end`（在 full.md 中的区间）、`page_numbers`（对齐结果，逗号分隔）。
@@ -397,9 +401,9 @@ CREATE TABLE app_meta (                            -- 运行期键值：FTS 分�
 
 **被否选项**：①固定字符窗口滑切（无标题语义，heading_path 失真）；②单段落一块（中文技术段落普遍过短，碎块降低检索召回）；③语义切块（需 embedding 或 LLM 参与，违反 MVP 零向量约束）。
 
-### 8.2 章节归组（模板图片）
+### 8.2 图片与切块关联（章节归组）
 
-模板文件的切块附带标题路径，zip `images/` 中的图片按「在 full.md 中首次被引用的所在节」填 `chapter_hint`——支撑 D7 右栏按章节提取模板图片（M3 消费）。
+每张图片经规则 4 归属其引用所在切块（`images.chunk_id`），章节信息由切块的 `heading_path` 派生——模板图片由此获得「所属章节」语义（支撑 D7 右栏按章节提取，M3 消费），资料图片同样获得位置语境（支撑裁决 3.2：写作时模型据检索上下文判断图片可用性与替换关系）。
 
 ### 8.3 来源引用格式（citation）
 
@@ -609,14 +613,15 @@ class ParserProvider(Protocol):
 
 ```python
 def search_project_files(query: str, top_k: int = 5, category: str = "") -> list[dict]:
-    """按关键词检索当前项目的资料切块，返回带来源引用的内容片段。
+    """按关键词检索当前项目的资料切块，返回带来源引用的内容片段与关联图片。
 
     Args:
         query: 检索关键词，可包含术语、设备型号、参数名；空格分隔多个词为 AND 语义
         top_k: 返回条数（默认 5，上限 20）
         category: 可选过滤：project_material / template / exemplar，空为不过滤
     Returns:
-        [{citation, text, score, ...}]，citation 含文档名/章节路径/块序号（§8.3）
+        [{citation, text, score, images, ...}]，citation 含文档名/章节路径/块序号（§8.3），
+        images 为该切块关联图片元数据（与 §5.3 search 响应同构）
     """
 ```
 
@@ -644,17 +649,17 @@ def search_project_files(query: str, top_k: int = 5, category: str = "") -> list
 |-----------------|------------|
 | 上传 PDF/Word → 自动解析 | §5.3 files 端点（202 + 状态机 §10.3） |
 | 检索工具能命中内容 | §5.3 search 端点 = §11 Toolkit 工具（同一实现）；§9.4 量化验证 |
-| 图片引用与文件可定位 | §8.2 chapter_hint、§7 images 表、§5.3 images 端点 |
+| 图片引用与文件可定位 | §8.2 图片-切块关联、§7 images 表、§5.3 images 端点 |
 | 全程 API 可验证、无需前端 | §5 全部端点 + §6 SSE（curl 即可消费） |
 
 实现切分建议（纵向切片，每步可验证）：①迁移 + repository + 项目/文件 CRUD（先在**文件库**上跑迁移冒烟，覆盖 WAL/事务交互）→ ②MinerUProvider + 解析编排（先通 happy path）→ ③切块 + FTS 入库 + search（queries.json 与评测脚本骨架同步落地，先验证 §9.4 指标可计算）→ ④SSE 事件流 → ⑤兜底场景 + 启动对账 → ⑥检索评测跑达标线。
 
-## 14. 待用户确认事项汇总
+## 14. 裁决记录（已确认，2026-12-28）
 
-| # | 事项 | 建议决策 | 影响 |
-|---|------|----------|------|
-| 1 | 「需求」实体（疑点 1） | 项目级自由文本字段，不走检索库（§3.1） | projects 表结构、M2 上下文注入方式 |
-| 2 | 图片来源边界（疑点 2） | 仅模板图片参与点击替换；资料图片可检索不可入正文；自由起草图片靠用户上传（§3.2） | images.source 字段、M3 交互范围 |
-| 3 | 并发与单用户假设（疑点 4） | 单用户本地无鉴权；项目级任务互斥（§3.3） | API 无鉴权层、解析互斥实现、SSE 粒度 |
+| # | 事项 | 确认裁决 | 决策条目 |
+|---|------|----------|----------|
+| 1 | 「需求」实体（疑点 1） | 「需求」不是独立实体；项目 = 写作目标（名称）+ 项目资料集（§3.1） | D24 |
+| 2 | 图片来源边界（疑点 2） | 资料图片可用于正文，模型按检索上下文判断与模板图片的替换关系；用户可在生成后上传替换任意正文图片（§3.2） | D25 |
+| 3 | 并发与单用户假设（疑点 4） | 单用户本地无鉴权；项目级任务互斥，不同项目并行（§3.3） | D26 |
 
-确认后：三条裁决增补进 `docs/decisions.md`（D24–D26 或合并条目），本设计文档相应小节去掉「待用户确认」标注；roadmap 待定清单按 §13 更新状态。
+三条裁决已增补进 `docs/decisions.md`。M1 动工无前置设计决策。
