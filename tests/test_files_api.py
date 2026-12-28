@@ -62,6 +62,21 @@ def test_upload_empty_sanitized_name_422(client):
     assert resp.json()["error"]["code"] == "invalid_filename"
 
 
+def test_upload_illegal_filename_chars_422_no_residue(client, tmp_path):
+    """Windows 非法字符（< > : " | ? *）→ 422，且不残留孤儿目录。"""
+    pid = _create_project(client)
+    resp = client.post(
+        f"/api/projects/{pid}/files",
+        files={"file": ("bad<v1>.pdf", PDF_BYTES, "application/pdf")},
+        data={"category": "project_material"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "invalid_filename"
+    assert not (tmp_path / "data" / "projects" / pid / "files").exists() or not any(
+        (tmp_path / "data" / "projects" / pid / "files").iterdir()
+    )
+
+
 def test_upload_too_large_413(make_app):
     from fastapi.testclient import TestClient
 

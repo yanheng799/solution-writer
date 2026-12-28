@@ -14,7 +14,7 @@ from solution_writer.api.deps import get_db, get_settings
 from solution_writer.api.errors import ApiError
 from solution_writer.config import Settings
 from solution_writer.db import Database, new_id
-from solution_writer.repositories.files import FileRepo
+from solution_writer.repositories.files import NON_TERMINAL_STATUSES, FileRepo
 from solution_writer.repositories.projects import ProjectRepo
 
 router = APIRouter()
@@ -71,6 +71,14 @@ def upload_file(
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / safe_name
 
+    def _cleanup_failed_upload() -> None:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass  # 非法字符路径连 unlink 都会失败（Windows）；文件本就未写成功，尽力清理即可
+        if dest_dir.is_dir() and not any(dest_dir.iterdir()):
+            dest_dir.rmdir()
+
     size = 0
     try:
         with dest.open("wb") as out:
@@ -80,8 +88,12 @@ def upload_file(
                     raise ApiError(413, "file_too_large", "上传超过大小上限（200MB）")
                 out.write(chunk)
     except ApiError:
-        dest.unlink(missing_ok=True)
+        _cleanup_failed_upload()
         raise
+    except OSError:
+        # Windows 非法字符（< > : " | ? *）等写盘失败 → 422 而非 500
+        _cleanup_failed_upload()
+        raise ApiError(422, "invalid_filename", "文件名包含非法字符") from None
 
     row = FileRepo(db).create(
         file_id=file_id,
@@ -128,7 +140,7 @@ def delete_file(
     row = FileRepo(db).get(file_id)
     if row is None or row["project_id"] != project_id:
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
-    if row["parse_status"] in ("pending", "uploaded", "submitted", "parsing"):
+    if row["parse_status"] in NON_TERMINAL_STATUSES:
         raise ApiError(409, "file_busy", "文件解析非终态，不能删除")
     shutil.rmtree(settings.data_dir / "projects" / project_id / "files" / file_id,
                   ignore_errors=True)

@@ -55,9 +55,14 @@ def apply_migrations(conn: sqlite3.Connection, migrations_dir: Path) -> None:
         if ordinal <= applied:
             continue
         sql = path.read_text(encoding="utf-8")
-        conn.executescript(
-            f"BEGIN;\n{sql}\nPRAGMA user_version = {ordinal};\nCOMMIT;"
-        )
+        try:
+            conn.executescript(
+                f"BEGIN;\n{sql}\nPRAGMA user_version = {ordinal};\nCOMMIT;"
+            )
+        except sqlite3.Error:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
 
 def init_db(db_path: Path, migrations_dir: Path = _MIGRATIONS_DIR) -> Database:

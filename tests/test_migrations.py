@@ -29,6 +29,29 @@ def test_init_db_is_idempotent(tmp_path):
     assert db.conn().execute("PRAGMA user_version").fetchone()[0] == 1
 
 
+def test_failed_migration_rolls_back_and_closes_transaction(tmp_path):
+    from solution_writer.db import Database, apply_migrations
+
+    bad_dir = tmp_path / "migrations"
+    bad_dir.mkdir()
+    (bad_dir / "000_init.sql").write_text(
+        "CREATE TABLE t1 (id INTEGER);\nCREATE TABLE t1 (id INTEGER);\n",  # 重复表名 → 失败
+        encoding="utf-8",
+    )
+    path = tmp_path / "data" / "test.db"
+    path.parent.mkdir(parents=True)
+    setup = __import__("sqlite3").connect(path)
+    setup.execute("PRAGMA journal_mode = WAL")
+    setup.close()
+    db = Database(path)
+    import pytest as _pytest
+
+    with _pytest.raises(__import__("sqlite3").OperationalError):
+        apply_migrations(db.conn(), bad_dir)
+    assert not db.conn().in_transaction  # 失败后不得残留打开事务
+    assert db.conn().execute("PRAGMA user_version").fetchone()[0] == 0
+
+
 def test_connections_have_foreign_keys_enabled(tmp_path):
     db = init_db(tmp_path / "data" / "test.db")
     assert db.conn().execute("PRAGMA foreign_keys").fetchone()[0] == 1

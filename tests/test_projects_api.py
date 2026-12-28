@@ -79,3 +79,36 @@ def test_delete_project_busy_409(client):
     busy = client.delete(f"/api/projects/{pid}")
     assert busy.status_code == 409
     assert busy.json()["error"]["code"] == "project_busy"
+
+
+def test_delete_project_removes_disk_tree(client, app, tmp_path):
+    """项目内全终态文件 → DELETE 204 → data/projects/{pid}/ 目录消失。"""
+    from solution_writer.repositories.files import FileRepo
+
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    fid = client.post(
+        f"/api/projects/{pid}/files",
+        files={"file": ("a.pdf", b"%PDF", "application/pdf")},
+        data={"category": "project_material"},
+    ).json()["id"]
+    FileRepo(app.state.db).update(fid, parse_status="completed")
+    assert (tmp_path / "data" / "projects" / pid).exists()
+    assert client.delete(f"/api/projects/{pid}").status_code == 204
+    assert not (tmp_path / "data" / "projects" / pid).exists()
+
+
+def test_internal_error_envelope(make_app, monkeypatch):
+    """§5.4 契约：未预期异常 → 500 internal_error，不泄漏栈。"""
+    from fastapi.testclient import TestClient
+
+    from solution_writer.api import projects as projects_api
+
+    def boom(self, project_id):
+        raise RuntimeError("意外炸了")
+
+    monkeypatch.setattr(projects_api.ProjectRepo, "get", boom)
+    client = TestClient(make_app(), raise_server_exceptions=False)
+    resp = client.get("/api/projects/whatever")
+    assert resp.status_code == 500
+    assert resp.json()["error"]["code"] == "internal_error"
+    assert "意外炸了" not in resp.text

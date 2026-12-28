@@ -2,6 +2,9 @@
 
 from solution_writer.db import Database, utc_now
 
+#: 非终态解析状态（迁移表的左侧集合，docs/m1-design.md §10.3）
+NON_TERMINAL_STATUSES = ("pending", "uploaded", "submitted", "parsing")
+
 #: 允许通过 update() 修改的列（业务/归属字段一经创建不可变）
 _UPDATABLE = (
     "parse_status",
@@ -64,6 +67,8 @@ class FileRepo:
         return [dict(r) for r in rows]
 
     def update(self, file_id: str, **fields) -> dict | None:
+        if not fields:
+            return self.get(file_id)
         unknown = set(fields) - set(_UPDATABLE)
         if unknown:
             raise ValueError(f"不可更新字段: {sorted(unknown)}")
@@ -76,10 +81,11 @@ class FileRepo:
         return self.get(file_id)
 
     def count_non_terminal(self, project_id: str) -> int:
+        placeholders = ", ".join("?" for _ in NON_TERMINAL_STATUSES)
         return self._db.conn().execute(
-            "SELECT COUNT(*) FROM source_files WHERE project_id = ?"
-            " AND parse_status IN ('pending', 'uploaded', 'submitted', 'parsing')",
-            (project_id,),
+            f"SELECT COUNT(*) FROM source_files WHERE project_id = ?"
+            f" AND parse_status IN ({placeholders})",
+            (project_id, *NON_TERMINAL_STATUSES),
         ).fetchone()[0]
 
     def delete(self, file_id: str) -> None:

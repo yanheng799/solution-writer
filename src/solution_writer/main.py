@@ -41,11 +41,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
-
-
 def main() -> None:
-    """本地启动入口：uv run solution-writer."""
+    """本地启动入口：uv run solution-writer。
+
+    经 uvicorn factory 调用 create_app()，避免 import 即建库的副作用。
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -54,8 +54,8 @@ def main() -> None:
 
     import uvicorn
 
-    uvicorn.run("solution_writer.main:app", host=args.host, port=args.port,
-                reload=args.reload)
+    uvicorn.run("solution_writer.main:create_app", factory=True,
+                host=args.host, port=args.port, reload=args.reload)
 
 
 if __name__ == "__main__":

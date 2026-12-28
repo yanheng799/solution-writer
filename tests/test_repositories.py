@@ -114,6 +114,11 @@ def test_file_update_allowed_columns(db, pid):
         repo.update("f1", original_filename="改名")  # 不允许改业务字段
 
 
+def test_file_update_with_no_fields_is_noop(db, pid):
+    _file(db, pid, "f1", status="pending")
+    assert FileRepo(db).update("f1")["parse_status"] == "pending"  # 零字段不生成非法 SQL
+
+
 def test_file_count_non_terminal(db, pid):
     _file(db, pid, "f1", status="pending")
     _file(db, pid, "f2", status="completed")

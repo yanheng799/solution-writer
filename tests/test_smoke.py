@@ -18,9 +18,9 @@ def test_agentscope_importable() -> None:
 def test_fastapi_app_loads() -> None:
     from fastapi.testclient import TestClient
 
-    from solution_writer.main import app
+    from solution_writer.main import create_app
 
-    client = TestClient(app)
+    client = TestClient(create_app())
     resp = client.get("/health")
     assert resp.status_code == 200
     body = resp.json()
