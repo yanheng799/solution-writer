@@ -1,36 +1,61 @@
-"""FastAPI 应用占位。
+"""FastAPI 应用组装。
 
-后端 API 设计（资源形状、SSE 事件协议）待详细设计阶段确定。
-当前仅提供健康检查端点，验证 FastAPI + AgentScope 依赖可正常加载。
+后端 API 按 docs/m1-design.md §5/§6 分里程碑实现：
+- M1-1：项目/文件 CRUD（本文件）
+- M1-5：SSE 事件流（待接入）
 """
+
+import argparse
 
 from fastapi import FastAPI
 
 from solution_writer import __version__
+from solution_writer.api import files as files_api
+from solution_writer.api import projects as projects_api
+from solution_writer.api.errors import install_error_handlers
+from solution_writer.config import Settings
+from solution_writer.db import init_db
 
-app = FastAPI(
-    title="solution-writer",
-    description="AgentScope 驱动的技术方案写作智能体",
-    version=__version__,
-)
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    db = init_db(settings.data_dir / "solution_writer.db")
+
+    app = FastAPI(
+        title="solution-writer",
+        description="AgentScope 驱动的技术方案写作智能体",
+        version=__version__,
+    )
+    app.state.settings = settings
+    app.state.db = db
+    install_error_handlers(app)
+    app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
+    app.include_router(
+        files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
+    )
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok", "version": __version__}
+
+    return app
 
 
-@app.get("/health")
-def health() -> dict:
-    """健康检查."""
-    return {"status": "ok", "version": __version__}
+app = create_app()
 
 
 def main() -> None:
     """本地启动入口：uv run solution-writer."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--reload", action="store_true")
+    args = parser.parse_args()
+
     import uvicorn
 
-    uvicorn.run(
-        "solution_writer.main:app",
-        host="127.0.0.1",
-        port=8000,
-        reload=True,
-    )
+    uvicorn.run("solution_writer.main:app", host=args.host, port=args.port,
+                reload=args.reload)
 
 
 if __name__ == "__main__":

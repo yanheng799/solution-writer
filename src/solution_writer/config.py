@@ -1,0 +1,24 @@
+"""应用配置（docs/m1-design.md §12）。
+
+密钥类变量不带 SOLUTION_WRITER_ 前缀（对齐官方 SDK 约定）；其余带前缀。
+支持 .env（gitignored）。
+"""
+
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="SOLUTION_WRITER_", env_file=".env", extra="ignore"
+    )
+
+    data_dir: Path = Path("./data")
+    max_upload_bytes: int = 200 * 1024 * 1024  # MinerU 硬限 200MB（§10.2）
+    mineru_base_url: str = "https://mineru.net/api/v4"
+    max_poll_seconds: int = 1800
+    fts_tokenizer: str = "trigram"
+    mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")
+    dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")
