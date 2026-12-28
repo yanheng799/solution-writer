@@ -1,6 +1,6 @@
 # M1 详细设计：资料摄取链路
 
-> 状态：**已确认**（三条裁决经用户确认于 2026-12-28，已增补 [decisions.md](decisions.md) D24–D26；其余决策可直接实施）。
+> 状态：**已确认**（裁决经用户确认于 2026-12-28，已增补 [decisions.md](decisions.md) D24–D27；其余决策可直接实施）。
 > 依据：[decisions.md](decisions.md) D1–D21 · [workflow.md](workflow.md) 阶段 0 · [roadmap.md](roadmap.md) M1 与待定清单。
 > 覆盖 roadmap 待定清单 **#1（API 形状与 SSE）、#2（SQLite 表结构）、#6（切块与来源引用）、#8（MinerU 集成）**，并给出 #3（FTS5 中文检索实测）的可执行验证方案。
 > 关联：issue #1（需求理解与疑点）、issue #2（本设计任务的 Agent Brief）。
@@ -8,7 +8,7 @@
 
 ## 1. 范围与非目标
 
-**范围内**：项目与上传文件的 REST API、解析任务状态与 SSE 事件、SQLite 全部 M1 表（可执行 DDL）、切块与来源引用格式、FTS5 trigram 检索与中文验证方案、MinerU 精准解析集成（Token 管理 / 状态机 / 三类兜底 / ParserProvider 抽象）、Toolkit 检索工具接口。
+**范围内**：项目与上传文件的 REST API、解析任务状态与 SSE 事件、SQLite 全部 M1 表（可执行 DDL）、切块与来源引用格式、检索双通道（写作用 AgentScope 文件工具 / 参数提取用 FTS5 ranked 检索端点，§11）、FTS5 trigram 检索与中文验证方案、MinerU 精准解析集成（Token 管理 / 状态机 / 三类兜底 / ParserProvider 抽象）。
 
 **非目标**（M2/M3 设计，本文不做）：参数清单状态机、大纲与逐章写作 API、经验条目表与提炼时机、docx 导出、前端。相关表结构在 M2 详细设计中另行给出；M1 表结构仅保证向前兼容（见 §7.1 决策 T-6）。
 
@@ -42,7 +42,7 @@
 
 - 设计落地（M1 承担数据支撑；替换判断策略属 M2 提示词与上下文构成，待定 #4）：
   - 切块与图片建立归属关联：`images.chunk_id`（§7、§8）——图片归属于包含/紧邻其引用的切块；
-  - 检索命中（REST search 与 Toolkit 工具）返回切块关联的图片元数据（§5.3、§11），写作智能体据此感知可用图片并在正文中引用 markdown 图片；
+  - 图片感知按双通道分工（§11）：写作智能体（通道一）直接从 md 内联图片引用行感知资料图片；参数候选检索（通道二）的命中结果携带 `images.chunk_id` 关联的图片元数据（§5.3）；
   - 模板图片的章节归组不再单设字段，由切块 `heading_path` 派生（§8.2），支撑 D7 按章节提取；
   - `images.source` 保留 `parsed` / `user_upload` 取值——M3 的「用户上传替换任意正文图片」直接复用，无需迁移。
 - D7 的点击替换（上传 / 保留 / 删除）适用范围扩展至**所有正文图片**，不限于模板图片（D25）。
@@ -77,7 +77,7 @@ src/solution_writer/
 ├── events.py            # 项目级 SSE 事件总线（§6）
 ├── api/                 # 路由层（薄，参数校验 + 调 service/repository）
 │   ├── projects.py  ├── files.py  ├── search.py  └── sse.py
-└── toolkit_tools.py     # search_project_files（§11）
+└── toolkit_assembly.py  # 智能体工具装配：自带 Grep/Read/Glob + search_ranked 薄工具（§11）
 scripts/eval_retrieval.py # 检索评测脚本（§9.4）
 ```
 
@@ -110,7 +110,7 @@ scripts/eval_retrieval.py # 检索评测脚本（§9.4）
 | GET | `/api/projects/{pid}/files/{fid}/markdown` | 获取解析后 markdown 原文 | 200 |
 | GET | `/api/projects/{pid}/images` | 图片元数据列表 | 200 |
 | GET | `/api/projects/{pid}/images/{img_id}/content` | 图片二进制（`images/*` 按 content-type） | 200 |
-| POST | `/api/projects/{pid}/search` | 关键词检索切块（M1 验收与 M2 参数检索复用） | 200 |
+| POST | `/api/projects/{pid}/search` | FTS5 ranked 关键词检索（通道二：参数候选提取与溯源；M1 验收入口） | 200 |
 | GET | `/api/projects/{pid}/events` | SSE 事件流（§6） | 200 (text/event-stream) |
 
 ### 5.3 端点明细
@@ -207,8 +207,8 @@ POST /api/projects/{pid}/search
 ```
 
 - `query` 必填非空；`top_k` 默认 5、上限 20；`category` 可选过滤（枚举同上传）。score 为 `-bm25` 越大越相关（§9.2）。
-- 每个命中附带其关联图片元数据（经 `images.chunk_id`，裁决 3.2）——写作智能体据此感知可用资料图片；正文是否插入/替换图片的策略在 M2 提示词设计中定（待定 #4）。无关联图片时 `images` 为空数组。
-- 该端点与 Toolkit 工具共用同一 service 函数（§11），M1 全程可用它验证检索命中（roadmap M1 验收）。
+- 每个命中附带其关联图片元数据（经 `images.chunk_id`，裁决 3.2）——参数提取时可感知图片上下文。无关联图片时 `images` 为空数组。
+- 本端点是**通道二**（§11.2）的 API 入口；写作智能体的检索走通道一文件工具（§11.1），不经此端点。M1 全程可用它验证 ranked 检索命中（roadmap M1 验收）。
 
 ### 5.4 错误响应（统一格式）
 
@@ -407,7 +407,7 @@ CREATE TABLE app_meta (                            -- 运行期键值：FTS 分�
 
 ### 8.3 来源引用格式（citation）
 
-**决策**：citation 是结构化对象 + 单一展示串，全链路（search API、Toolkit 工具、M2 参数溯源）共用同一构造函数。
+**决策**：citation 是结构化对象 + 单一展示串，全链路（search API、通道二 `search_ranked` 工具、M2 参数溯源）共用同一构造函数。
 
 ```python
 Citation = {
@@ -429,6 +429,8 @@ citation_display = "[来源: {category中文}/{original_filename} > {heading_pat
 
 ## 9. FTS5 检索设计与中文验证方案（关联待定 #3）
 
+> 定位：本节是**通道二**（D27）——确定性 ranked 检索，服务参数候选提取（D12）与溯源。写作智能体的主检索路径是通道一（§11.1，AgentScope 自带文件工具直查 markdown 全文），不经本节实现。
+
 ### 9.1 查询语义与短词回退
 
 **决策**：查询入口做词条切分（空白分隔），按长度分流——
@@ -437,13 +439,13 @@ citation_display = "[来源: {category中文}/{original_filename} > {heading_pat
 - 词条 < 3 字符（如「带宽」「工期」）：**MATCH 必返回空**（trigram 硬约束，实测确认），回退 `LIKE '%词%'` 查 `chunks.text`（外部内容表拥有原文列，实测可用）。
 - 混合查询语义：MATCH 结果与各短词 LIKE 结果取**交集**（AND 语义）；全部词条 < 3 字符时纯 LIKE（无 bm25 排序，按 `chunk_index` 返回）。
 - 排序：有 MATCH 时按 `bm25(chunks_fts)` 升序（值越小越相关），对外 score = `-bm25`。
-- 该分流逻辑封装在 `repositories/chunks.py::search()`，REST 端点与 Toolkit 工具共用。
+- 该分流逻辑封装在 `repositories/chunks.py::search()`，REST 端点与通道二 `search_ranked` 工具共用（§11.2）。
 
 被否：①查询侧 jieba 预分词后拼 MATCH（trigram 不需要分词，2 字词问题不在分词而在 3-gram 下限）；②2 字词直接丢弃（「带宽」「工期」是参数确认高频词，丢弃不可接受）。
 
 ### 9.2 检索结果契约
 
-见 §5.3 search 端点响应。Toolkit 工具返回相同 hit 结构（§11），保证「M1 用 REST 验收 = M2 写作时实际体验」。
+见 §5.3 search 端点响应。通道二的 `search_ranked` 薄工具（§11.2）返回相同 hit 结构；通道一（写作）走文件工具直查 md，不经此结构。
 
 ### 9.3 jieba 后备方案（触发后执行）
 
@@ -607,28 +609,48 @@ class ParserProvider(Protocol):
 - 本地部署切换路径：`LocalMinerUProvider.submit` 提交本地任务后 `poll` 立即/短轮询返回，`download` 退化为目录复制——Protocol 三方法均不需要改动上层编排。被否：在 service 层直接写 MinerU HTTP 调用（D10 明确预留切换，抽象是硬需求）；同步接口双轨（全 asyncio 与 FastAPI 对齐）。
 - 错误分类（§10.4 表）由 MinerUProvider 内部的 code→异常映射产生，经编排层转为统一错误码。
 
-## 11. Toolkit 检索工具（M1 交付项）
+## 11. 检索工具与智能体装配（双通道，D27）
 
-**决策**：工具函数 `search_project_files`，经 AgentScope 2.0.13 `FunctionTool` 注册（本机验证：签名 + docstring 自动派生 input_schema，普通返回值自动包为 ToolChunk）：
+> 2026-12-28 用户决策（混合方案）：写作智能体的主动检索走 **AgentScope 自带文件工具**（Grep/Read/Glob，直查 markdown 全文）；**参数候选提取（D12）保留分块 + FTS5 ranked 检索**保证确定性与结构化溯源。已修订 D9，见 decisions.md D27。
 
-```python
-def search_project_files(query: str, top_k: int = 5, category: str = "") -> list[dict]:
-    """按关键词检索当前项目的资料切块，返回带来源引用的内容片段与关联图片。
+### 11.1 通道一：写作 / 评审智能体 — 自带文件工具（agentic 检索）
 
-    Args:
-        query: 检索关键词，可包含术语、设备型号、参数名；空格分隔多个词为 AND 语义
-        top_k: 返回条数（默认 5，上限 20）
-        category: 可选过滤：project_material / template / exemplar，空为不过滤
-    Returns:
-        [{citation, text, score, images, ...}]，citation 含文档名/章节路径/块序号（§8.3），
-        images 为该切块关联图片元数据（与 §5.3 search 响应同构）
-    """
-```
+- **装配**：每项目一个 `Toolkit`，挂 2.0.13 内置的 `Grep` / `Read` / `Glob`，`LocalBackend(workdir=…)` 绑定项目文件目录（作用域同现设计的闭包绑定，模型天然只见本项目文件）：
 
-- **项目绑定**：FunctionTool 包裹闭包捕获 `project_id`——每个项目运行时构造独立 `Toolkit` 实例（`Toolkit()` → `await toolkit.add_tool(FunctionTool(...))`）。写作/评审智能体（M2）拿到的工具天然只见本项目数据，无越项目检索风险。
-- 与 REST `POST /search` 共用 `services/search.py`，行为一致性由同一函数保证。
-- `category` 参数为 M2 参数候选检索预留（D12 参数只查项目资料，不检索模板正文），M1 实现零边际成本。
-- 被否：①无 `category` 过滤（M2 需要，后补要改工具签名并回归）；②返回原始 bm25 分值给 LLM（负值无语义，返回归一后 score）；③自动查询扩展/HyDE 类注入式检索（v2 评估）。
+  ```python
+  from agentscope.tool import Toolkit, Grep, Read, Glob, LocalBackend
+
+  async def build_project_toolkit(project_files_dir: Path) -> Toolkit:
+      backend = LocalBackend(workdir=str(project_files_dir))
+      tk = Toolkit()
+      await tk.add_tool([Grep(backend=backend), Read(backend=backend), Glob(backend=backend)])
+      return tk
+  ```
+
+- **依赖**：`pyproject.toml` 改为 `agentscope[tools]~=2.0.13`——`tools` extra 带入 ripgrep wheel（`ripgrep>=14.1,<15`，约 2MB，含 Windows 二进制）。**本机已实测**：中文两字词「带宽」直接命中（rg 子串匹配无 trigram 的 3 字符限制）、正则多词命中、content 模式带行号与上下文行。
+- **行为特征**：检索即 rg 全文正则/子串匹配，**无排序、无 top-k 打分**；靠模型自主多轮检索（换词重查、Read 读上下文）弥补——agentic 检索与写作场景自然契合。`head_limit` 默认 250 行控制上下文预算。
+- **图片感知（D25）**：解析产物 md 中图片引用内联（`![…](images/…)`），Grep/Read 输出天然可见——写作智能体直接感知资料图片，无需图片元数据旁路。
+- **作用域说明**：`LocalBackend` 对模型传入的绝对路径不做强制重定向（源码核实）；越界防护依赖单用户本地假设（D26）+ M2 提示词约定使用相对路径。v2 若多用户部署，加工具中间件限制路径。
+- 被否：①自研 `search_project_files` FunctionTool 供写作用（2.0.13 已内置成熟文件工具，重复造轮子）；②同时挂 Bash/PowerShell 工具（Grep/Read/Glob 已覆盖检索需求，缩小模型误用面）；③写作也走通道二 ranked 检索（模型自主检索不需要全局排序，免分块粒度调优负担）。
+
+### 11.2 通道二：参数候选提取（M2）— FTS5 ranked 检索
+
+- **入口**：`service.search`（§9）+ REST `POST /search`（§5.3，M1 验收与调试入口）。
+- **M2 装配**：参数提取智能体挂自研薄工具（实现复用 `service.search`，M1 交付函数本体）：
+
+  ```python
+  def search_ranked(query: str, category: str = "", top_k: int = 5) -> list[dict]:
+      """FTS5 ranked 检索，返回 [{citation, text, score, images}]（§5.3 同构）。"""
+  ```
+
+  返回的 citation 即 D12 参数「来源出处」的直接来源。
+- 被否：①参数提取也走 agentic Grep（用户裁决保留 ranked 通道：流水线批量作业需要确定性 ranked 结果与结构化出处，模型自主探索的方差不可接受）；②M1 就把 `search_ranked` 挂进写作工具集（写作智能体用不到，双工具并存造成语义混淆——M2 参数提取智能体单独装配）。
+
+### 11.3 双通道一致性
+
+- **同源**：两通道读同一批解析产物（md 文件 + chunks/FTS 索引），无数据分叉。
+- **图片**：通道一经 md 引用行感知；通道二经 `images.chunk_id` 随命中返回——各自贴合消费方式。
+- **验收**：两通道在 M1 各有验收路径（§13）。
 
 ## 12. 配置项汇总（`.env` / pydantic-settings）
 
@@ -648,11 +670,11 @@ def search_project_files(query: str, top_k: int = 5, category: str = "") -> list
 | roadmap M1 验收 | 本设计支撑 |
 |-----------------|------------|
 | 上传 PDF/Word → 自动解析 | §5.3 files 端点（202 + 状态机 §10.3） |
-| 检索工具能命中内容 | §5.3 search 端点 = §11 Toolkit 工具（同一实现）；§9.4 量化验证 |
+| 检索工具能命中内容 | 通道一：Toolkit 装配 Grep 实测命中 md（§11.1）；通道二：`POST /search` ranked 命中（§5.3）+ §9.4 量化验证 |
 | 图片引用与文件可定位 | §8.2 图片-切块关联、§7 images 表、§5.3 images 端点 |
 | 全程 API 可验证、无需前端 | §5 全部端点 + §6 SSE（curl 即可消费） |
 
-实现切分建议（纵向切片，每步可验证）：①迁移 + repository + 项目/文件 CRUD（先在**文件库**上跑迁移冒烟，覆盖 WAL/事务交互）→ ②MinerUProvider + 解析编排（先通 happy path）→ ③切块 + FTS 入库 + search（queries.json 与评测脚本骨架同步落地，先验证 §9.4 指标可计算）→ ④SSE 事件流 → ⑤兜底场景 + 启动对账 → ⑥检索评测跑达标线。
+实现切分建议（纵向切片，每步可验证）：①迁移 + repository + 项目/文件 CRUD（先在**文件库**上跑迁移冒烟，覆盖 WAL/事务交互；`pyproject.toml` 加 `agentscope[tools]` extra）→ ②MinerUProvider + 解析编排（先通 happy path）→ ③切块 + FTS 入库 + ranked search 端点（queries.json 与评测脚本骨架同步落地，先验证 §9.4 指标可计算）→ ④Toolkit 文件工具装配与 Grep 命中验收（§11.1）→ ⑤SSE 事件流 → ⑥兜底场景 + 启动对账 → ⑦检索评测跑达标线。
 
 ## 14. 裁决记录（已确认，2026-12-28）
 
