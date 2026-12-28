@@ -10,7 +10,7 @@
 - 文件上传 API（项目资料 / 模板 / 优秀方案样例，落盘 `data/` + 元数据入库）
 - MinerU 精准解析 API 集成：Token 管理、任务提交、轮询、zip 下载解包（markdown + images/ + middle.json）
 - 解析结果入库：markdown 按段落/小节切块 → SQLite FTS5 trigram 索引；图片落盘 + 元数据入库
-- AgentScope Toolkit 检索工具（`search_project_files`）
+- 检索双通道（D27）：Toolkit 文件工具装配（自带 Grep/Read/Glob，写作智能体用）+ FTS5 ranked 检索端点（参数候选用）
 - 解析失败兜底与任务状态查询
 
 **验收**
@@ -45,14 +45,16 @@
 
 ## 详细设计待定清单（动工前需定）
 
+> M1 相关项的设计裁决见 [m1-design.md](m1-design.md)（issue #2 产出，其中裁决项待用户确认后增补 decisions.md）。
+
 | # | 事项 | 关联决策 | 备注 |
 |---|------|----------|------|
-| 1 | API 资源形状与 SSE 事件协议 | D16/D17 | M1 动工前 |
-| 2 | SQLite 表结构（方案/参数/章节/经验条目/检索切块/图片元数据） | D15 | M1 动工前 |
-| 3 | FTS5 trigram 中文检索效果实测 | D9 | 不达标则 jieba 分词后入库；M1 内验证 |
+| 1 | API 资源形状与 SSE 事件协议 | D16/D17 | **已定** → [m1-design.md](m1-design.md) §5/§6 |
+| 2 | SQLite 表结构（M1：项目/上传文件/检索切块/图片元数据；M2 表另行设计） | D15 | **已定**（M1 部分）→ [m1-design.md](m1-design.md) §7 |
+| 3 | FTS5 trigram 中文检索效果实测 | D9/D27 | 验证方法与达标线已定 → [m1-design.md](m1-design.md) §9.4；实测在 M1 内执行（服务通道二参数候选检索） |
 | 4 | 三角色提示词与每章上下文构成策略 | D8/D3 | M2 动工前 |
 | 5 | 经验条目提炼触发时机（每章确认后 / 导出后）与去重合并策略 | D13 | M2 动工前；直接影响记忆质量 |
-| 6 | 切块粒度与来源引用格式 | D9/D12 | M1 内定 |
+| 6 | 切块粒度与来源引用格式 | D9/D12 | **已定** → [m1-design.md](m1-design.md) §8 |
 | 7 | docx 导出实现选型（倾向 python-docx）与图片版式 / 封面页眉处理范围 | D14 | M3 动工前 |
-| 8 | MinerU Token 管理、解析失败兜底策略与 ParserProvider 抽象预留 | D10 | M1 动工前 |
+| 8 | MinerU Token 管理、解析失败兜底策略与 ParserProvider 抽象预留 | D10 | **已定** → [m1-design.md](m1-design.md) §10 |
 | 9 | 测试策略细化（存储层/状态机单测，智能体层集成测试范围） | D20 | 随各里程碑定 |
