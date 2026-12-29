@@ -148,9 +148,9 @@ def reparse_file(
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
     if row["parse_status"] != "failed":
         raise ApiError(409, "parse_not_failed", "仅 failed 状态可重新解析")
-    FileRepo(db).update(file_id, parse_status="pending", parse_error_code=None,
-                        parse_error_message=None, markdown_path=None,
-                        middle_json_path=None, full_zip_url=None)
+    from solution_writer.services.parse_state import reset_for_reparse
+
+    reset_for_reparse(FileRepo(db), file_id)             # 迁移唯一权威（§10.3）
     fresh = FileRepo(db).get(file_id)
     body = {"id": fresh["id"], "project_id": fresh["project_id"],
             "category": fresh["category"], "original_filename": fresh["original_filename"],
