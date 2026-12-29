@@ -69,3 +69,20 @@ class ImageRepo:
                 for r in rows
             ],
         )
+
+    def list_by_chunk_ids(self, chunk_ids: list[int]) -> dict[int, list[dict]]:
+        """按切块 id 集合取关联图片元数据（检索命中附带，裁决 3.2）。"""
+        if not chunk_ids:
+            return {}
+        placeholders = ",".join("?" for _ in chunk_ids)
+        rows = self._db.conn().execute(
+            f"SELECT * FROM images WHERE chunk_id IN ({placeholders})", chunk_ids
+        ).fetchall()
+        out: dict[int, list[dict]] = {}
+        for r in rows:
+            d = dict(r)
+            out.setdefault(d["chunk_id"], []).append({
+                "id": d["id"], "zip_entry_name": d["zip_entry_name"],
+                "width": d["width"], "height": d["height"],
+            })
+        return out
