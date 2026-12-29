@@ -15,9 +15,11 @@ from solution_writer.api import projects as projects_api
 from solution_writer.api.errors import install_error_handlers
 from solution_writer.config import Settings
 from solution_writer.db import init_db
+from solution_writer.parser.mineru import MinerUProvider
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, parser_provider_factory=None) -> FastAPI:
+    """组装 app；parser_provider_factory 供测试注入 FakeProvider（issue #5）。"""
     settings = settings or Settings()
     db = init_db(settings.data_dir / "solution_writer.db")
 
@@ -28,6 +30,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.db = db
+    app.state.parser_provider_factory = parser_provider_factory or (
+        lambda: MinerUProvider(settings))
+    app.state.project_locks: dict = {}
     install_error_handlers(app)
     app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
     app.include_router(
