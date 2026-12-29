@@ -15,9 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from solution_writer.db import init_db                       # noqa: E402
-from solution_writer.repositories.projects import ProjectRepo  # noqa: E402
-from solution_writer.services.search import search_project   # noqa: E402
+from solution_writer.db import init_db
+from solution_writer.repositories.projects import ProjectRepo
+from solution_writer.services.search import search_project
 
 THRESHOLDS = {"top5": 0.80, "top3": 0.90, "short": 0.70}
 
