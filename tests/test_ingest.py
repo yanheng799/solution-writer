@@ -233,3 +233,46 @@ def test_os_env_token_does_not_leak_into_make_app(make_app, monkeypatch):
     assert row["parse_status"] == "failed"
     assert row["parse_error_code"] == "parse_unavailable"
     assert fake.submit_calls == []                  # OS token 泄漏时此断言失败（真实触网）
+
+
+def test_chunks_stored_after_parse_with_fts(make_app):
+    from tests.fakes import make_parsed_zip
+    fake = FakeProvider(zip_bytes=make_parsed_zip(
+        md="# 标题\n\n核心交换机选用 S12700E 系列，配置双引擎冗余与双电源模块，内容充分成块。"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    db = app.state.db
+    assert db.conn().execute("SELECT COUNT(*) FROM chunks WHERE source_file_id=?",
+                             (fid,)).fetchone()[0] >= 1
+    assert db.conn().execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                             ('"核心交换机"',)).fetchone()[0] >= 1     # 触发器同步
+    assert db.conn().execute("SELECT COUNT(*) FROM images").fetchone()[0] >= 1  # fake zip 自带 a.jpg
+
+
+def test_delete_file_cascades_fts_index(make_app):
+    # 验收 3：删除文件后 FTS 索引同步（触发器级联）
+    from tests.fakes import make_parsed_zip
+    fake = FakeProvider(zip_bytes=make_parsed_zip(
+        md="# 标题\n\n核心交换机选用 S12700E 系列，内容充分成块便于检索验证。"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    db = app.state.db
+    assert db.conn().execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                             ('"核心交换机"',)).fetchone()[0] >= 1
+    FileRepo(app.state.db).delete(fid)                        # 级联 chunks → 触发器删 FTS
+    assert db.conn().execute("SELECT COUNT(*) FROM chunks WHERE source_file_id=?",
+                             (fid,)).fetchone()[0] == 0
+    assert db.conn().execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                             ('"核心交换机"',)).fetchone()[0] == 0
+
+
+def test_parse_survives_minimal_md(make_app):
+    # 审查重点 4：最小合法 md（R1 下限）completed 且恰 1 块（空 md 由 chunking 单测覆盖）
+    from tests.fakes import make_parsed_zip
+    fake = FakeProvider(zip_bytes=make_parsed_zip(md="最简占位正文十个可见字符以上"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "completed"
+    assert app.state.db.conn().execute("SELECT COUNT(*) FROM chunks WHERE source_file_id=?",
+                                       (fid,)).fetchone()[0] == 1

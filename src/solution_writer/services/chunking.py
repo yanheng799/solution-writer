@@ -154,11 +154,12 @@ def chunk_document(text: str, middle: dict | None = None,
     buf_seq = -1
 
     def close_buf():
-        nonlocal buf, buf_seq
+        nonlocal buf, buf_seq, seq
         if buf:
             joined = "".join(buf)
             groups.append({"kind": "para", "text": joined, "start": buf_start,
                            "end": buf_start + len(joined), "seqs": (buf_seq,)})
+            seq += 1                     # 每个内容组（段落/表格行/图片行）占一个 seq
             buf = []
 
     for line in text.splitlines(keepends=True):
@@ -247,9 +248,6 @@ def chunk_document(text: str, middle: dict | None = None,
                                if s < n_elems and (p := pages[s]) is not None})
                 c["page_numbers"] = ",".join(str(v) for v in vals)
 
-    for c in chunks:
-        del c["_seqs"]
-
     # ---- 图片登记（规则 4 / 裁决 3）：磁盘 images/ 目录 + markdown 引用归属 ----
     images_rows: list[dict] = []
     refs: dict[str, dict] = {}
@@ -275,6 +273,9 @@ def chunk_document(text: str, middle: dict | None = None,
                         entry["chunk_index"] = owner["chunk_index"]
                 images_rows.append(entry)
 
+    for c in chunks:
+        c.pop("_seqs", None)
+
     return chunks, images_rows
 
 
@@ -285,9 +286,12 @@ def _page_of(pages: list[int | None] | None, seq: int) -> int | None:
 
 
 def _chunk_of(chunks: list[dict], seq: int) -> dict | None:
-    for c in chunks:
-        if seq in c.get("_seqs", set()):
-            return c
+    """引用所在块：图片行自身不进块（规则 4 剔除），归属『包含/紧邻其引用的
+    切块』（§7 images.chunk_id 注释）——先找包含该 seq 的块，否则相邻 seq 的块。"""
+    for s in (seq, seq - 1, seq + 1):
+        for c in chunks:
+            if s in c.get("_seqs", set()):
+                return c
     return None
 
 
@@ -295,9 +299,7 @@ def _by_section(chunks: list[dict]):
     """chunks 按来源节分组（保持顺序）；短节合并的节级判定用。"""
     out: list[tuple[str, list[dict]]] = []
     for c in chunks:
-        if out and out[-1][0] == c["heading_path"] and c["char_start"] >= out[-1][1][-1]["char_end"]:
-            out[-1][1].append(c)
-        elif out and out[-1][0] == c["heading_path"]:
+        if out and out[-1][0] == c["heading_path"] and c["char_start"] >= out[-1][1][-1]["char_end"] or out and out[-1][0] == c["heading_path"]:
             out[-1][1].append(c)
         else:
             out.append((c["heading_path"], [c]))

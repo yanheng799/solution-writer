@@ -46,3 +46,26 @@ class ImageRepo:
 
     def next_id(self) -> str:
         return new_id()
+
+    def bulk_create(self, project_id: str, source_file_id: str, rows: list[dict],
+                    chunk_rowids: dict[int, int]) -> None:
+        """批量写入 images（无事务——由调用方的单事务包裹，§7.3）。
+
+        rows 键：zip_entry_name/stored_path/markdown_ref/chunk_index/page_no；
+        chunk_index 经 chunk_rowids 映射为 chunks.id，未归属（None/缺映射）置 NULL。
+        """
+        conn = self._db.conn()
+        now = utc_now()
+        conn.executemany(
+            "INSERT INTO images (id, project_id, source_file_id, stored_path,"
+            " zip_entry_name, markdown_ref, width, height, page_no, chunk_id, source,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (new_id(), project_id, source_file_id, r["stored_path"],
+                 r["zip_entry_name"], r.get("markdown_ref"), r.get("width"),
+                 r.get("height"), r.get("page_no"),
+                 chunk_rowids.get(r["chunk_index"]) if r.get("chunk_index") is not None else None,
+                 "parsed", now)
+                for r in rows
+            ],
+        )

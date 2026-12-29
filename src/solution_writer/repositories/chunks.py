@@ -10,16 +10,26 @@ class ChunkRepo:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def bulk_insert(self, project_id: str, source_file_id: str, chunks: list[dict]) -> None:
-        """单事务批量写入切块（rows: chunk_index/heading_path/text + 可选页码与字符区间）。"""
+    def bulk_insert(self, project_id: str, source_file_id: str,
+                    chunks: list[dict]) -> dict[int, int]:
+        """单事务批量写入切块（rows: chunk_index/heading_path/text + 可选页码与字符区间）。
+
+        返回 {chunk_index: rowid} 映射——rowid 即 chunks.id（FTS 外部内容锚点，
+        T-3），images.chunk_id 归属依赖它。逐条 INSERT 以收集 lastrowid。
+        事务感知：调用方已开事务（store_chunks_and_images 单事务包裹）时沿用，
+        不再嵌套 BEGIN/COMMIT。
+        """
         conn = self._db.conn()
-        conn.execute("BEGIN")
+        own_tx = not conn.in_transaction
+        if own_tx:
+            conn.execute("BEGIN")
+        mapping: dict[int, int] = {}
         try:
-            conn.executemany(
-                "INSERT INTO chunks (project_id, source_file_id, chunk_index, heading_path,"
-                " page_numbers, char_start, char_end, text)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [
+            for c in chunks:
+                cur = conn.execute(
+                    "INSERT INTO chunks (project_id, source_file_id, chunk_index, heading_path,"
+                    " page_numbers, char_start, char_end, text)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         project_id,
                         source_file_id,
@@ -29,14 +39,16 @@ class ChunkRepo:
                         c.get("char_start", 0),
                         c.get("char_end", 0),
                         c["text"],
-                    )
-                    for c in chunks
-                ],
-            )
-            conn.execute("COMMIT")
+                    ),
+                )
+                mapping[c["chunk_index"]] = cur.lastrowid
+            if own_tx:
+                conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            if own_tx:
+                conn.execute("ROLLBACK")
             raise
+        return mapping
 
     def delete_by_file(self, source_file_id: str) -> None:
         self._db.conn().execute(

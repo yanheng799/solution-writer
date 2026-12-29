@@ -177,3 +177,33 @@ def test_image_create_list_get(db, pid):
     assert items[0]["chunk_id"] == 1
     assert ImageRepo(db).get("i1")["zip_entry_name"] == "images/a.jpg"
     assert ImageRepo(db).get("missing") is None
+
+
+def test_bulk_insert_returns_rowid_map(db, pid):
+    _file(db, pid, "f1")  # 外键需要父行
+    repo = ChunkRepo(db)
+    rows = [{"chunk_index": i, "heading_path": "h", "text": f"正文{i}内容", "page_numbers": "",
+             "char_start": 0, "char_end": 0} for i in range(3)]
+    mapping = repo.bulk_insert(pid, "f1", rows)
+    assert sorted(mapping) == [0, 1, 2] and len(set(mapping.values())) == 3
+    # rowid 即 chunks.id（FTS 外部内容锚点）
+    got = db.conn().execute(
+        "SELECT id FROM chunks WHERE source_file_id='f1' AND chunk_index=1").fetchone()[0]
+    assert mapping[1] == got
+
+
+def test_image_bulk_create(db, pid):
+    _file(db, pid, "f1")
+    mapping = ChunkRepo(db).bulk_insert(pid, "f1", [
+        {"chunk_index": 0, "heading_path": "h", "text": "正文内容若干字", "page_numbers": "",
+         "char_start": 0, "char_end": 0}])
+    repo = ImageRepo(db)
+    rows = [{"zip_entry_name": "images/a.jpg", "stored_path": "/x/a.jpg",
+             "markdown_ref": "images/a.jpg", "chunk_index": 0, "page_no": 1},
+            {"zip_entry_name": "images/b.png", "stored_path": "/x/b.png",
+             "markdown_ref": None, "chunk_index": None, "page_no": None}]
+    repo.bulk_create(pid, "f1", rows, chunk_rowids=mapping)
+    got = db.conn().execute(
+        "SELECT zip_entry_name, chunk_id FROM images ORDER BY zip_entry_name").fetchall()
+    assert got[0]["zip_entry_name"] == "images/a.jpg" and got[0]["chunk_id"] == mapping[0]
+    assert got[1]["chunk_id"] is None

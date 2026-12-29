@@ -1,6 +1,6 @@
 """chunking 七规则测试（docs/m1-design.md §8.1，逐字）。"""
 from solution_writer.services.chunking import chunk_document
-from tests.md_samples import SAMPLE_MD, LONG_MD, LONG_TABLE_MD
+from tests.md_samples import LONG_MD, LONG_TABLE_MD, SAMPLE_MD
 
 
 def _chunks(text, **kw):
@@ -82,3 +82,41 @@ def test_rule7_chunk_fields_sequential_and_char_range():
 
 def test_empty_md_yields_no_chunks():
     assert _chunks("") == []
+
+
+def test_rule4_images_registered_and_owned(tmp_path):
+    from solution_writer.parser.mineru import extract_parsed_zip
+    from tests.fakes import make_parsed_zip
+    src = tmp_path / "r.zip"
+    src.write_bytes(make_parsed_zip(images=(("images/topo.png", b"\x89PNG fake"),)))
+    extract_parsed_zip(src, tmp_path / "parsed")
+    middle = {"pdf_parse_result": [
+        {"type": "text", "text": "本项目为园区网络建设方案，覆盖核心交换、汇聚与接入三层架构设计。", "page_idx": 0},
+        {"type": "text", "text": "核心交换机选用 S12700E 系列，配置双引擎冗余与双电源模块。", "page_idx": 1},
+        {"type": "image", "img_path": "images/topo.png", "page_idx": 1},
+        {"type": "text", "text": "支撑层负责策略控制，转发层负责数据面高速交换。", "page_idx": 2},
+    ]}
+    chunks, images = chunk_document(SAMPLE_MD, middle=middle, images_dir=tmp_path / "parsed")
+    img = next(r for r in images if r["zip_entry_name"] == "images/topo.png")
+    assert img["stored_path"].endswith("topo.png")
+    assert img["markdown_ref"] == "images/topo.png"
+    owner = next(c for c in chunks if c["chunk_index"] == img["chunk_index"])
+    assert "核心交换机" in owner["text"]                     # 引用所在块
+
+
+def test_rule4_unreferenced_image_chunk_id_none(tmp_path):
+    d = tmp_path / "images"; d.mkdir(); (d / "orphan.jpg").write_bytes(b"x")
+    chunks, images = chunk_document("# 标题\n\n正文段落，内容充分一些以成块。", images_dir=tmp_path)
+    assert images[0]["zip_entry_name"] == "images/orphan.jpg"
+    assert images[0]["chunk_index"] is None
+
+
+def test_pages_aligned_or_cleared():
+    good = {"pdf_parse_result": [{"type": "text", "text": "段", "page_idx": i} for i in range(6)]}
+    cs = _chunks(SAMPLE_MD, middle=good)
+    assert any(c["page_numbers"] for c in cs)               # 对齐成功有页码
+    bad = {"pdf_parse_result": [{"type": "text", "text": "x", "page_idx": 0}]}
+    cs2 = _chunks(SAMPLE_MD, middle=bad)
+    assert all(c["page_numbers"] == "" for c in cs2)        # 裁决 4：长度差异 >20% 置空
+    weird = {"unexpected": "shape"}
+    assert all(c["page_numbers"] == "" for c in _chunks(SAMPLE_MD, middle=weird))
