@@ -1,9 +1,10 @@
 """source_files repository——source_files 表的全部 SQL（D15）。"""
 
 from solution_writer.db import Database, utc_now
+from solution_writer.domain.models import BUSY_STATUSES
 
-#: 非终态解析状态（迁移表的左侧集合，docs/m1-design.md §10.3）
-NON_TERMINAL_STATUSES = ("pending", "uploaded", "submitted", "parsing")
+#: 兼容别名（历史名；语义见 domain.models.BUSY_STATUSES）
+NON_TERMINAL_STATUSES = BUSY_STATUSES
 
 #: 允许通过 update() 修改的列（业务/归属字段一经创建不可变）
 _UPDATABLE = (

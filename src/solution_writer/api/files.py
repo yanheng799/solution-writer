@@ -15,14 +15,12 @@ from solution_writer.api.deps import get_db, get_settings
 from solution_writer.api.errors import ApiError
 from solution_writer.config import Settings
 from solution_writer.db import Database, new_id
-from solution_writer.repositories.files import NON_TERMINAL_STATUSES, FileRepo
+from solution_writer.domain.models import ALLOWED_SUFFIXES, BUSY_STATUSES, CATEGORIES
+from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.services.ingest import schedule_parse
 
 router = APIRouter()
-
-CATEGORIES = {"project_material", "template", "exemplar"}
-ALLOWED_SUFFIXES = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png"}
 _LIST_FIELDS = (
     "id", "category", "original_filename", "parse_status", "file_size",
     "chunk_count", "image_count", "created_at", "updated_at",
@@ -174,7 +172,7 @@ def delete_file(
     row = FileRepo(db).get(file_id)
     if row is None or row["project_id"] != project_id:
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
-    if row["parse_status"] in NON_TERMINAL_STATUSES:
+    if row["parse_status"] in BUSY_STATUSES:
         raise ApiError(409, "file_busy", "文件解析非终态，不能删除")
     shutil.rmtree(settings.data_dir / "projects" / project_id / "files" / file_id,
                   ignore_errors=True)

@@ -8,10 +8,9 @@ from pydantic import BaseModel, Field
 from solution_writer.api.deps import get_db
 from solution_writer.api.errors import ApiError
 from solution_writer.db import Database
+from solution_writer.domain.models import CATEGORIES
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.services.search import search_project
-
-from .files import CATEGORIES
 
 router = APIRouter()
 

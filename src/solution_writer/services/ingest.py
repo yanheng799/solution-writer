@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from solution_writer.db import utc_now
+from solution_writer.domain.models import RESUMABLE_STATUSES, RETRYABLE_PARSE_CODES
 from solution_writer.events import publish
 from solution_writer.parser.base import (
     ParseOptions,
@@ -51,14 +52,14 @@ _SUBMIT_RETRY_FACTOR = 4.0
 
 #: SSE file.parse.failed 的 retryable 判定（§10.4 + §10.1：parse_unavailable 配置
 #: token 后 reparse 即可，语义可重试）
-_RETRYABLE_CODES = {"submit_failed", "incomplete", "poll_timeout", "internal_error",
+RETRYABLE_PARSE_CODES = {"submit_failed", "incomplete", "poll_timeout", "internal_error",
                     "parse_unavailable"}
 
 
 def _failed_payload(file_id: str, code: str, message: str) -> dict:
     """§6.2 file.parse.failed payload；retryable 按 §10.4 错误码判定。"""
     return {"file_id": file_id, "parse_error_code": code,
-            "parse_error_message": message, "retryable": code in _RETRYABLE_CODES}
+            "parse_error_message": message, "retryable": code in RETRYABLE_PARSE_CODES}
 
 
 async def _submit_with_retry(app, provider, path, filename, options) -> str:
@@ -246,9 +247,6 @@ async def schedule_parse(app, file_id: str) -> None:
 
 # ------------------------------------------------------------ 启动对账（§10.3）
 
-_NON_TERMINAL = ("uploaded", "submitted", "parsing")
-
-
 def reconcile_on_startup(app) -> list[asyncio.Task]:
     """启动对账（§10.3 迁移表唯一裁决）：非终态文件分派——
 
@@ -261,7 +259,7 @@ def reconcile_on_startup(app) -> list[asyncio.Task]:
     tasks: list[asyncio.Task] = []
     rows = FileRepo(app.state.db).list_all()
     for row in rows:
-        if row["parse_status"] in _NON_TERMINAL:
+        if row["parse_status"] in RESUMABLE_STATUSES:
             tasks.append(asyncio.create_task(resume_polling(app, row)))
         elif row["parse_status"] == "pending":
             tasks.append(asyncio.create_task(parse_file(app, row["id"])))
@@ -274,7 +272,7 @@ async def resume_polling(app, row) -> None:
     repo = FileRepo(app.state.db)
     async with get_project_lock(app, row["project_id"]):
         cur = await asyncio.to_thread(repo.get, file_id)
-        if cur["parse_status"] not in _NON_TERMINAL:
+        if cur["parse_status"] not in RESUMABLE_STATUSES:
             return                                        # 对账竞争中已迁移/终态
         settings = app.state.settings
         if not settings.mineru_api_token:
