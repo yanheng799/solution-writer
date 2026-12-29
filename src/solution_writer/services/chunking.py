@@ -11,6 +11,7 @@
 
 import re
 from pathlib import Path
+from typing import TypedDict
 
 __all__ = ["chunk_document"]
 
@@ -139,6 +140,179 @@ def _parse_middle_pages(middle: dict | None) -> list[int | None] | None:
     return [it.get("page_idx") if isinstance(it, dict) else None for it in data]
 
 
+class ContentGroup(TypedDict, total=False):
+    """扫描产出的内容组（段落/表格/图片行，各占一个 seq——审查修复 I3 语义）。"""
+
+    kind: str                      # para | table | image
+    text: str
+    start: int
+    end: int
+    seqs: tuple[int, ...]
+    ref: str                       # image 组：markdown 引用路径
+    lines: list[dict]              # table 组：行条目（分片用）
+
+
+class Section(TypedDict):
+    heading_path: str
+    groups: list[ContentGroup]
+
+
+def _scan(text: str) -> tuple[list[Section], int]:
+    """扫描阶段：md → 节列表（每节含内容组）+ 内容组总数（页码对齐分母）。"""
+    sections: list[Section] = []
+    stack: list[str] = []
+    groups: list[ContentGroup] = []
+    seq = 0
+    offset = 0
+    buf: list[str] = []
+    buf_start = 0
+    buf_seq = -1
+    table_buf: list[dict] = []
+
+    def close_buf():
+        nonlocal buf, buf_seq, seq
+        if buf:
+            joined = "".join(buf)
+            groups.append({"kind": "para", "text": joined, "start": buf_start,
+                           "end": buf_start + len(joined), "seqs": (buf_seq,)})
+            seq += 1
+            buf = []
+
+    def close_table():
+        nonlocal table_buf, seq
+        if table_buf:
+            text = "".join(r["text"] for r in table_buf)
+            groups.append({"kind": "table", "text": text, "start": table_buf[0]["start"],
+                           "end": table_buf[-1]["end"], "seqs": (seq,),
+                           "lines": table_buf})
+            seq += 1
+            table_buf = []
+
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line)
+        stripped = line.strip()
+        m = _TITLE_RE.match(stripped)
+        if m:
+            close_buf()
+            close_table()
+            if groups:
+                sections.append({"heading_path": " > ".join(stack), "groups": groups})
+                groups = []
+            level = len(m.group(1))
+            del stack[level - 1:]
+            stack.append(m.group(2))
+        elif _DEEP_TITLE_RE.match(stripped):
+            close_table()
+            if not buf:
+                buf_start = offset
+                buf_seq = seq
+            seq += 1                      # 深层标题占一个内容组（并入当前节）
+            buf.append(line)
+        elif stripped.startswith("|"):
+            close_buf()
+            table_buf.append({"text": line, "start": offset, "end": end})
+        elif not stripped:
+            close_buf()
+            close_table()                 # 空行结束当前表（相邻两张表各自独立）
+        else:
+            if _IMAGE_LINE_RE.match(stripped):
+                close_buf()
+                close_table()
+                seq += 1                  # 图片独立行整行剔除（规则 4），占序号
+                groups.append({"kind": "image", "text": stripped, "start": offset,
+                               "end": end, "seqs": (seq - 1,),
+                               "ref": _IMAGE_LINE_RE.match(stripped).group(1)})
+            else:
+                close_table()
+                if not buf:
+                    buf_start = offset
+                    buf_seq = seq
+                buf.append(line)
+        offset = end
+    close_buf()
+    close_table()
+    if groups:
+        sections.append({"heading_path": " > ".join(stack), "groups": groups})
+    return sections, seq
+
+
+def _build_chunks(sections: list[Section], pages: list[int | None] | None,
+                  total_seqs: int) -> list[dict]:
+    """聚合（规则 2/3）→ 短节合并（规则 5）→ 页码对齐（防御置空）。"""
+    chunks: list[dict] = []
+    for sec in sections:
+        items: list[dict] = []
+        paras = [g for g in sec["groups"] if g["kind"] == "para"]
+        tables = [g for g in sec["groups"] if g["kind"] == "table"]
+        items += _aggregate(paras)
+        for t in tables:                          # 每张表独立成块
+            items += _table_chunks(t)
+        items.sort(key=lambda x: x["char_start"])
+        for it in items:
+            chunks.append({"chunk_index": len(chunks),
+                           "heading_path": sec["heading_path"],
+                           "page_numbers": "",
+                           "char_start": it["char_start"], "char_end": it["char_end"],
+                           "text": it["text"], "_seqs": it["seqs"]})
+
+    merged: list[dict] = []
+    for sec, sec_chunks in _by_section(chunks):
+        body = sum(_visible_len(_TABLE_TAG_RE.sub("", c["text"])) for c in sec_chunks)
+        if merged and body < SHORT_SECTION:
+            prev = merged[-1]
+            for c in sec_chunks:
+                prev["text"] = prev["text"].rstrip("\n") + "\n" + c["text"]
+                prev["char_end"] = c["char_end"]
+                prev["_seqs"] |= c["_seqs"]
+        else:
+            merged.extend(sec_chunks)
+    chunks = merged
+    for i, c in enumerate(chunks):
+        c["chunk_index"] = i
+
+    if pages is not None and chunks:
+        n_elems = len(pages)
+        if total_seqs > 0 and abs(n_elems - total_seqs) <= max(total_seqs, 1) * ALIGN_TOLERANCE + 2:
+            for c in chunks:
+                vals = sorted({p for s in c["_seqs"]
+                               if s < n_elems and (p := pages[s]) is not None})
+                c["page_numbers"] = ",".join(str(v) for v in vals)
+    return chunks
+
+
+def _collect_images(sections: list[Section], chunks: list[dict],
+                    images_dir: Path | None,
+                    pages: list[int | None] | None) -> list[dict]:
+    """图片登记（规则 4 / 裁决 3）：磁盘 images/ 目录 + markdown 引用归属。"""
+    images_rows: list[dict] = []
+    refs: dict[str, dict] = {}
+    for sec in sections:
+        for g in sec["groups"]:
+            if g["kind"] == "image" and g.get("ref"):
+                refs[Path(g["ref"]).name] = {"ref": g["ref"],
+                                             "seq": next(iter(g["seqs"]))}
+    if images_dir is None:
+        return images_rows
+    img_dir = images_dir / "images"
+    if not img_dir.is_dir():
+        return images_rows
+    for f in sorted(img_dir.iterdir()):
+        if not f.is_file():
+            continue
+        entry = {"zip_entry_name": f"images/{f.name}",
+                 "stored_path": str(f),
+                 "markdown_ref": None, "chunk_index": None, "page_no": None}
+        hit = refs.get(f.name)
+        if hit:
+            entry["markdown_ref"] = hit["ref"]
+            entry["page_no"] = _page_of(pages, hit["seq"])
+            owner = _chunk_of(chunks, hit["seq"])
+            if owner is not None:
+                entry["chunk_index"] = owner["chunk_index"]
+        images_rows.append(entry)
+    return images_rows
+
+
 def chunk_document(text: str, middle: dict | None = None,
                    images_dir: Path | None = None) -> tuple[list[dict], list[dict]]:
     """§8.1 七规则切块。返回 (chunks, images_rows)。
@@ -147,7 +321,16 @@ def chunk_document(text: str, middle: dict | None = None,
     images_rows 键：zip_entry_name/stored_path/markdown_ref/chunk_index(归属块
     序号，未引用 None)/page_no(对齐成功时取引用所在内容组页码)。图片登记以磁盘
     为准（裁决 3）：md 引用但磁盘缺失的图不登记。
+
+    阶段：扫描（_scan）→ 聚合/短节合并/页码（_build_chunks）→ 图片（_collect_images）。
     """
+    sections, total_seqs = _scan(text)
+    pages = _parse_middle_pages(middle)
+    chunks = _build_chunks(sections, pages, total_seqs)
+    images_rows = _collect_images(sections, chunks, images_dir, pages)
+    for c in chunks:
+        c.pop("_seqs", None)
+    return chunks, images_rows
     # ---- 扫描：内容组（para/table/image 各占一个 seq）按节归组 ----
     # 整张表共享一个 seq（审查修复 I3）：content_list 里一张表是一个元素，
     # 顺序映射才不错位；连续 | 行累积为一个 table group。
@@ -321,7 +504,7 @@ def _by_section(chunks: list[dict]):
     """chunks 按来源节分组（保持顺序）；短节合并的节级判定用。"""
     out: list[tuple[str, list[dict]]] = []
     for c in chunks:
-        if out and out[-1][0] == c["heading_path"] and c["char_start"] >= out[-1][1][-1]["char_end"] or out and out[-1][0] == c["heading_path"]:
+        if out and out[-1][0] == c["heading_path"]:
             out[-1][1].append(c)
         else:
             out.append((c["heading_path"], [c]))
