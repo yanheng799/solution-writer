@@ -22,7 +22,6 @@ def _setup(make_app, fake, **kw):
 
 async def _drive(app, pid, fid, stop_after):
     """先建立订阅，再驱动解析（generator 直驱，单事件循环并发）。"""
-    from tests.test_sse_endpoint import _collect
     consume = asyncio.create_task(_collect(app.state.ctx, pid, stop_after=stop_after))
     await asyncio.sleep(0.02)                    # 订阅建立 + connected 帧
     await parse_file(app.state.ctx, fid)
