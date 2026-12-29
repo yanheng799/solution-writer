@@ -1,0 +1,66 @@
+# 检索评测操作手册（docs/m1-design.md §9.4，issue #10）
+
+> 目标：对 FTS5 trigram 中文检索跑量化达标线，产出 jieba 决策依据。
+> **本手册是 issue #10 的用户验收步骤**——需要真实语料与 MinerU token，脚手架（脚本）已就绪。
+
+## 前置
+
+- `uv sync` 完成（rg 经 `agentscope[tools]` 依赖带入）
+- `MINERU_API_TOKEN` 已配置（`.env`）
+
+## 六步流程
+
+### 1. 放语料
+
+准备 2–3 份高仿真中文技术文档（含参数表与章节结构；建议 1 份 PDF + 1 份 Word）放到任意目录，如 `./corpus/`。
+
+### 2. 起服务
+
+```bash
+cp .env.example .env   # 填入 MINERU_API_TOKEN
+uv run solution-writer
+```
+
+### 3. 导入语料
+
+```bash
+uv run python scripts/import_corpus.py --project 评测语料 ./corpus
+```
+
+输出「成功 N / 失败 N / 跳过 N」清单与每份语料的 file_id。失败的按提示排查后重跑（已完成的不受影响）。
+
+### 4. 自查章节树
+
+对每个成功文件查看解析出的 markdown 标题结构（heading_path 的实际形状）：
+
+```bash
+curl -s http://127.0.0.1:8000/api/projects/<PID>/files/<FID>/markdown
+```
+
+### 5. 标注 queries.json
+
+把 `scripts/queries.json` 中 30 条 `TODO:` 占位替换为真实标注：
+
+- **三类各 10 条**（`kind` 已分组）：`term` = 中文术语（≥3 字）；`short` = 两字词；`model` = 型号参数。
+- `expect_file` = `original_filename` **逐字**（导入清单里的文件名）。
+- `expect_heading` = 块的 `heading_path` **逐字**——注意短节并入后沿用前块的路径；**以评测明细输出的「实际 top-3」为准反馈修正**。
+- 「期望块」定义：`expect_heading` 章节内的任意切块出现在窗口内即算命中（不做块级标注）。
+
+### 6. 跑评测
+
+```bash
+uv run python scripts/eval_retrieval.py
+```
+
+输出逐条命中明细 + 三项指标与达标线。
+
+## 达标线与决策（§9.4）
+
+| 指标 | 达标线 |
+|------|--------|
+| top-5 命中率 | ≥ 80% |
+| 参数溯源 top-3 命中率 | ≥ 90% |
+| 两字词 LIKE 回退 top-5 命中率 | ≥ 70% |
+
+- **全达标** → 脚本输出「可关闭 roadmap 待定 #3」：把三项数据记录到 issue #10，更新 `docs/roadmap.md` 待定 #3 为已收口，jieba 不迁移。
+- **任一不达标** → 按 §9.3 执行 jieba 迁移（`001_jieba.sql`：chunks 加 `text_tokenized` 列 + unicode61 重建 FTS + 双侧分词）后重跑同评测；jieba 全达标则切换并留存两组数据；仍不达标则记录实验数据，升级为混合检索议题（v2，不阻塞 M1）。
