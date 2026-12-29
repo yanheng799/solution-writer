@@ -16,9 +16,10 @@ from solution_writer.domain.models import RESUMABLE_STATUSES, RETRYABLE_PARSE_CO
 from solution_writer.events import publish
 from solution_writer.parser.base import (
     ParseOptions,
+    ParseValidationError,
+    ProviderError,
     ProviderState,
 )
-from solution_writer.parser.mineru import MinerUError, ParseValidationError
 from solution_writer.repositories.chunks import ChunkRepo
 from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.images import ImageRepo
@@ -67,7 +68,7 @@ async def _submit_with_retry(app, provider, path, filename, options) -> str:
     for attempt in range(_SUBMIT_RETRIES + 1):
         try:
             return await provider.submit(path, filename, options)
-        except MinerUError as e:
+        except ProviderError as e:
             if not e.retryable or attempt == _SUBMIT_RETRIES:
                 raise
             await asyncio.sleep(base * (_SUBMIT_RETRY_FACTOR ** attempt))
@@ -121,7 +122,7 @@ async def parse_file(app, file_id: str) -> None:
         except ParseValidationError as e:            # §10.4 场景③：R1/R2 必需项缺失
             code, msg = "incomplete", str(e)
             await _record_failure(app, repo, pid, file_id, code, msg)
-        except MinerUError as e:                     # §10.4 分类（Provider 内部产生）
+        except ProviderError as e:                   # §10.4 分类（Provider 契约，base.py）
             await asyncio.to_thread(record_failure, repo, file_id, e.category, str(e),
                                     batch_id=e.batch_id)  # PUT 失败：申请已成功，落库
             publish(app, pid, "file.parse.failed",
@@ -249,7 +250,7 @@ async def resume_polling(app, row) -> None:
         provider = app.state.parser_provider_factory()
         try:
             await _poll_loop(app, provider, cur["mineru_batch_id"], file_id, cur)
-        except MinerUError as e:
+        except ProviderError as e:
             await _record_failure(app, repo, row["project_id"], file_id,
                                   e.category, str(e))
         except Exception as e:  # noqa: BLE001 — 兜底：未预期异常

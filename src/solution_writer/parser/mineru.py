@@ -22,28 +22,14 @@ from solution_writer.parser.base import (
 __all__ = ["MinerUError", "MinerUProvider", "ParseValidationError", "extract_parsed_zip"]
 
 
-class ParseValidationError(Exception):
-    """zip 校验失败（R1/R2；R3/R4 尽力项不失败，§10.5）。"""
+from solution_writer.parser.base import (
+    ParseValidationError,
+    ProviderError,
+    category_from_http_status,
+)
 
-
-class MinerUError(Exception):
-    """MinerU API 错误（code≠0 / HTTP 异常 / PUT 失败）。
-
-    属性：code（业务码或 HTTP 状态码）、trace_id、batch_id——申请链接成功后
-    失败的场景携带，编排层置 failed 时落库（issue #5「申请链接成功即落库」）；
-    category 为 §10.4 错误码（编排层直接用作 parse_error_code）；retryable=True
-    的 submit_failed 由编排层重试（§10.4 场景①：1s/4s/16s 退避 3 次）。
-    """
-
-    def __init__(self, message: str, *, code: int | str | None = None,
-                 trace_id: str | None = None, batch_id: str | None = None,
-                 category: str = "internal_error", retryable: bool = False) -> None:
-        super().__init__(message)
-        self.code = code
-        self.trace_id = trace_id
-        self.batch_id = batch_id
-        self.category = category
-        self.retryable = retryable
+# 向后兼容别名：MinerU 特有异常类型 = ProviderError（错误契约在 base.py）
+MinerUError = ProviderError
 
 
 # ------------------------------------------------------------ 错误分类（§10.4）
@@ -175,17 +161,12 @@ class MinerUProvider:
 
     def _unwrap(self, resp: httpx.Response, *, batch_id: str | None = None) -> dict:
         """业务包裹解包：code≠0 即错误（§10.2）；按 §10.4 分类。"""
-        category, retryable = "param_error", False
-        status = resp.status_code
-        if status in (401, 403):
-            category, retryable = "auth_failed", False
-        elif status == 429 or status >= 500:
-            category, retryable = "submit_failed", True     # 网络类 → 编排层退避重试
+        category, retryable = category_from_http_status(resp.status_code)
         try:
             resp.raise_for_status()
             body = resp.json()
         except httpx.HTTPError as e:
-            raise MinerUError(f"HTTP {status}: {e}", batch_id=batch_id,
+            raise MinerUError(f"HTTP {resp.status_code}: {e}", batch_id=batch_id,
                               category=category, retryable=retryable) from None
         except ValueError:
             raise MinerUError("响应不是有效 JSON", batch_id=batch_id,
@@ -219,15 +200,9 @@ class MinerUProvider:
                 raise MinerUError(f"文件上传失败: {e}", batch_id=batch_id,
                                   category="submit_failed", retryable=True) from None
             if put.status_code // 100 != 2:
-                status = put.status_code
-                if status in (401, 403):
-                    cat, retry = "auth_failed", False
-                elif status == 429 or status >= 500:
-                    cat, retry = "submit_failed", True
-                else:
-                    cat, retry = "param_error", False
-                raise MinerUError(f"文件上传失败: HTTP {status}", batch_id=batch_id,
-                                  category=cat, retryable=retry)
+                cat, retry = category_from_http_status(put.status_code)
+                raise MinerUError(f"文件上传失败: HTTP {put.status_code}",
+                                  batch_id=batch_id, category=cat, retryable=retry)
         return batch_id
 
     async def poll(self, provider_task_id: str) -> ParsePollResult:
