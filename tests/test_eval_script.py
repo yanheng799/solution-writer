@@ -41,7 +41,7 @@ def test_eval_skips_todo_entries_and_reports(make_app):
         [sys.executable, "-I", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir),
          "--queries", "scripts/queries.json"],
-        capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
