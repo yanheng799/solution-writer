@@ -203,16 +203,6 @@ async def _poll_loop(ctx: AppContext, provider, batch_id, file_id, row) -> None:
         interval = min(interval * 1.5, 15.0)
 
 
-async def schedule_parse(ctx: AppContext, file_id: str) -> None:
-    """BackgroundTask 入口：响应发送后后台运行完整解析编排。
-
-    直接 await（而非 create_task）：BackgroundTask 在响应体发送后执行，
-    客户端已收到 202；create_task 在 TestClient 请求级 portal 下会随
-    portal 关闭被取消，await 在两种运行方式下语义一致。
-    """
-    await parse_file(ctx, file_id)
-
-
 # ------------------------------------------------------------ 启动对账（§10.3）
 
 def reconcile_on_startup(ctx: AppContext) -> list[asyncio.Task]:
