@@ -31,7 +31,7 @@ def _seed(make_app, fake=None):
 
 
 def test_chinese_term_match_with_citation(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     r = client.post(f"/api/projects/{pid}/search", json={"query": "核心交换机"})
     assert r.status_code == 200
     hit = r.json()["hits"][0]
@@ -43,19 +43,19 @@ def test_chinese_term_match_with_citation(make_app):
 
 
 def test_short_word_like_fallback(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     r = client.post(f"/api/projects/{pid}/search", json={"query": "带宽"})
     assert r.status_code == 200 and len(r.json()["hits"]) >= 1
 
 
 def test_model_number_match(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     r = client.post(f"/api/projects/{pid}/search", json={"query": "S12700E"})
     assert r.status_code == 200 and len(r.json()["hits"]) >= 1
 
 
 def test_hit_images_metadata_attached(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     r = client.post(f"/api/projects/{pid}/search",
                     json={"query": "核心交换机", "top_k": 5})
     hits = r.json()["hits"]
@@ -63,7 +63,7 @@ def test_hit_images_metadata_attached(make_app):
 
 
 def test_top_k_default_5_cap_20(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     assert client.post(f"/api/projects/{pid}/search",
                        json={"query": "核心交换机", "top_k": 20}).status_code == 200
     assert client.post(f"/api/projects/{pid}/search",
@@ -75,7 +75,7 @@ def test_top_k_default_5_cap_20(make_app):
 
 
 def test_query_required_and_project_404(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     assert client.post(f"/api/projects/{pid}/search", json={"query": ""}).status_code == 422
     assert client.post(f"/api/projects/{pid}/search", json={}).status_code == 422
     assert client.post("/api/projects/missing/search",
@@ -85,7 +85,7 @@ def test_query_required_and_project_404(make_app):
 
 
 def test_invalid_category_422(make_app):
-    app, client, pid = _seed(make_app)
+    _app, client, pid = _seed(make_app)
     r = client.post(f"/api/projects/{pid}/search",
                     json={"query": "核心交换机", "category": "wrong"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_category"
