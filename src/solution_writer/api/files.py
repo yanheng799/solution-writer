@@ -7,8 +7,9 @@ import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Form, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 
 from solution_writer.api.deps import get_db, get_settings
 from solution_writer.api.errors import ApiError
@@ -16,6 +17,7 @@ from solution_writer.config import Settings
 from solution_writer.db import Database, new_id
 from solution_writer.repositories.files import NON_TERMINAL_STATUSES, FileRepo
 from solution_writer.repositories.projects import ProjectRepo
+from solution_writer.services.ingest import schedule_parse
 
 router = APIRouter()
 
@@ -49,11 +51,12 @@ def _detail(row: dict) -> dict:
 @router.post("", status_code=202)
 def upload_file(
     project_id: str,
+    request: Request,
     file: UploadFile,
     category: Annotated[str, Form()],
     db: Annotated[Database, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
-) -> dict:
+) -> JSONResponse:
     _require_project(db, project_id)
     if category not in CATEGORIES:
         raise ApiError(422, "invalid_category", f"category 必须是 {sorted(CATEGORIES)} 之一")
@@ -104,13 +107,16 @@ def upload_file(
         file_size=size,
         mime_type=file.content_type or "application/octet-stream",
     )
-    return {
+    body = {
         "id": row["id"], "project_id": row["project_id"], "category": row["category"],
         "original_filename": row["original_filename"], "parse_status": row["parse_status"],
         "file_size": row["file_size"], "mime_type": row["mime_type"],
         "markdown_path": row["markdown_path"],
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
+    # 上传即触发解析（issue #5）：202 响应发出后由 BackgroundTask 调度后台协程
+    return JSONResponse(status_code=202, content=body,
+                        background=BackgroundTask(schedule_parse, request.app, file_id))
 
 
 @router.get("")

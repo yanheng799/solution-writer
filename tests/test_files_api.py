@@ -13,6 +13,21 @@ def _upload(client, pid, name="需求书.pdf", category="project_material", cont
     )
 
 
+def _add_pending_file(app, pid: str, name="需求书.pdf"):
+    """直构 pending 文件行（M1-2 起上传端点自动触发解析，pending 前置改由此构造）。"""
+    from solution_writer.db import new_id
+
+    fid = new_id()
+    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(PDF_BYTES)
+    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+                                  category="project_material", original_filename=name,
+                                  stored_path=str(dest), file_size=len(PDF_BYTES),
+                                  mime_type="application/pdf")
+    return fid
+
+
 def _create_project(client):
     return client.post("/api/projects", json={"name": "P"}).json()["id"]
 
@@ -104,9 +119,9 @@ def test_list_files_with_counts(client):
             "chunk_count", "image_count", "created_at", "updated_at"} <= set(item)
 
 
-def test_get_file_detail(client):
+def test_get_file_detail(client, app):
     pid = _create_project(client)
-    fid = _upload(client, pid).json()["id"]
+    fid = _add_pending_file(app, pid)
     body = client.get(f"/api/projects/{pid}/files/{fid}").json()
     assert body["parse_error_code"] is None
     assert body["middle_json_available"] is False
@@ -118,9 +133,9 @@ def test_get_file_404(client):
     assert client.get(f"/api/projects/{pid}/files/missing").status_code == 404
 
 
-def test_delete_file_pending_409(client):
+def test_delete_file_pending_409(client, app):
     pid = _create_project(client)
-    fid = _upload(client, pid).json()["id"]
+    fid = _add_pending_file(app, pid)          # M1-2 起 pending 前置直构（上传即触发解析）
     resp = client.delete(f"/api/projects/{pid}/files/{fid}")
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "file_busy"

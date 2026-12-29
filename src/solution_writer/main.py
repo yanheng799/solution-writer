@@ -33,7 +33,6 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     app.state.parser_provider_factory = parser_provider_factory or (
         lambda: MinerUProvider(settings))
     app.state.project_locks: dict = {}
-    app.state.parse_tasks: set = set()
     install_error_handlers(app)
     app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
     app.include_router(

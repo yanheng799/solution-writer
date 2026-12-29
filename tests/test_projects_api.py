@@ -68,14 +68,20 @@ def test_delete_project_204(client):
     assert client.get(f"/api/projects/{pid}").status_code == 404
 
 
-def test_delete_project_busy_409(client):
+def test_delete_project_busy_409(client, app):
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
-    resp = client.post(
-        f"/api/projects/{pid}/files",
-        files={"file": ("需求书.pdf", b"%PDF-1.4", "application/pdf")},
-        data={"category": "project_material"},
-    )
-    assert resp.status_code == 202  # pending 文件使项目处于非终态
+    # M1-2 起上传即触发解析，pending 前置改为直构文件行
+    from solution_writer.db import new_id
+    from solution_writer.repositories.files import FileRepo
+
+    fid = new_id()
+    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / "需求书.pdf")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"%PDF-1.4")
+    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+                                  category="project_material", original_filename="需求书.pdf",
+                                  stored_path=str(dest), file_size=8,
+                                  mime_type="application/pdf")
     busy = client.delete(f"/api/projects/{pid}")
     assert busy.status_code == 409
     assert busy.json()["error"]["code"] == "project_busy"

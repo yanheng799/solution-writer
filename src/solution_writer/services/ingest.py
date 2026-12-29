@@ -137,7 +137,10 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
 
 
 async def schedule_parse(app, file_id: str) -> None:
-    """BackgroundTask 入口：create_task 并登记强引用（防 GC），完成时清除。"""
-    task = asyncio.create_task(parse_file(app, file_id))
-    app.state.parse_tasks.add(task)
-    task.add_done_callback(app.state.parse_tasks.discard)
+    """BackgroundTask 入口：响应发送后后台运行完整解析编排。
+
+    直接 await（而非 create_task）：BackgroundTask 在响应体发送后执行，
+    客户端已收到 202；create_task 在 TestClient 请求级 portal 下会随
+    portal 关闭被取消，await 在两种运行方式下语义一致。
+    """
+    await parse_file(app, file_id)

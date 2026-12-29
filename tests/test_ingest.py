@@ -4,6 +4,7 @@ import time
 
 from fastapi.testclient import TestClient
 
+from solution_writer.db import new_id
 from solution_writer.parser.base import ProviderState
 from solution_writer.parser.mineru import MinerUError, ParseValidationError
 from solution_writer.repositories.files import FileRepo
@@ -13,16 +14,26 @@ from tests.fakes import FakeProvider
 PDF = b"%PDF-1.4 fake"
 
 
+def _add_file(app, pid: str, name="a.pdf") -> str:
+    """直构 pending 文件行（不走上传端点——那会自动触发解析，见 e2e 测试）。"""
+    fid = new_id()
+    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(PDF)
+    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+                                  category="project_material", original_filename=name,
+                                  stored_path=str(dest), file_size=len(PDF),
+                                  mime_type="application/pdf")
+    return fid
+
+
 def _setup(make_app, fake, **app_kw):
     app_kw.setdefault("mineru_api_token", "tok")   # 测试环境无 .env，默认视为已配置
     app_kw.setdefault("poll_base_interval", 0.01)  # 提速：默认 3s 轮询在测试中过慢
     app = make_app(provider_factory=lambda: fake, **app_kw)
     client = TestClient(app)
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
-    resp = client.post(f"/api/projects/{pid}/files",
-                       files={"file": ("a.pdf", PDF, "application/pdf")},
-                       data={"category": "project_material"})
-    return app, resp.json()["id"]
+    return app, _add_file(app, pid)
 
 
 def _wait_terminal(app, fid, timeout=5.0) -> str:
@@ -82,15 +93,11 @@ def test_token_missing_fails_parse_unavailable(make_app):
 
 def test_project_lock_serializes_same_project(make_app):
     fake = FakeProvider()
-    gate = asyncio.Event()
-    fake._submit_gate = gate
     app, fid_a = _setup(make_app, fake)
     pid = FileRepo(app.state.db).get(fid_a)["project_id"]
-    # 同项目第二文件
-    resp = TestClient(app).post(f"/api/projects/{pid}/files",
-                                files={"file": ("b.pdf", PDF, "application/pdf")},
-                                data={"category": "project_material"})
-    fid_b = resp.json()["id"]
+    fid_b = _add_file(app, pid, name="b.pdf")   # 同项目第二文件（直构，未触发解析）
+    gate = asyncio.Event()
+    fake._submit_gate = gate
 
     async def scenario():
         t_a = asyncio.create_task(parse_file(app, fid_a))
@@ -113,9 +120,7 @@ def test_cross_project_parallel(make_app):
     fake = FakeProvider()
     app, fid_a = _setup(make_app, fake)
     pid_b = TestClient(app).post("/api/projects", json={"name": "Q"}).json()["id"]
-    fid_b = TestClient(app).post(f"/api/projects/{pid_b}/files",
-                                 files={"file": ("b.pdf", PDF, "application/pdf")},
-                                 data={"category": "project_material"}).json()["id"]
+    fid_b = _add_file(app, pid_b, name="b.pdf")
 
     async def scenario():
         t1 = asyncio.create_task(parse_file(app, fid_a))
@@ -181,3 +186,28 @@ def test_double_parse_is_noop(make_app):
     asyncio.run(parse_file(app, fid))   # 第一次 completed
     asyncio.run(parse_file(app, fid))   # 第二次：非 pending 直接返回
     assert len(fake.submit_calls) == 1
+
+
+def test_upload_triggers_parse_end_to_end(make_app):
+    """验收标准 1 全链路：POST files 202 → 后台解析 → GET 状态与产物。"""
+    from tests.fakes import make_parsed_zip
+    fake = FakeProvider(zip_bytes=make_parsed_zip(
+        md="# 网络架构\n\n本项目采用核心交换机 S12700E。" + "补充内容" * 10))
+    app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
+                   poll_base_interval=0.01)
+    client = TestClient(app)
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    resp = client.post(f"/api/projects/{pid}/files",
+                       files={"file": ("需求书.pdf", PDF, "application/pdf")},
+                       data={"category": "project_material"})
+    assert resp.status_code == 202
+    assert resp.json()["parse_status"] == "pending"       # 响应即返，解析异步
+    fid = resp.json()["id"]
+    assert _wait_terminal(app, fid) == "completed"        # 复用 repo 版 helper
+    detail = client.get(f"/api/projects/{pid}/files/{fid}").json()
+    assert detail["mineru_batch_id"].startswith("fake-")
+    md = client.get(f"/api/projects/{pid}/files/{fid}/markdown")
+    assert md.status_code == 200 and "S12700E" in md.text
+    parsed = app.state.settings.data_dir / "projects" / pid / "files" / fid / "parsed"
+    assert (parsed / "full.md").is_file()
+    assert (parsed / "images" / "a.jpg").is_file()
