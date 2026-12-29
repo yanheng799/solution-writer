@@ -8,7 +8,6 @@ Last-Event-ID 忽略（§6.3）：不读该头，重连即新连接（id 重置 
 
 import asyncio
 import json
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -57,7 +56,7 @@ async def project_events(
                     event, payload = await asyncio.wait_for(
                         queue.get(), timeout=HEARTBEAT_SECONDS)
                     yield _frame(event, payload, seq)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     if not await asyncio.to_thread(ProjectRepo(db).get, project_id):
                         return                              # 项目已删除 → 服务端关流
                     yield _frame("heartbeat", {}, seq)

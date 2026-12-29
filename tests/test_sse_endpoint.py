@@ -83,7 +83,7 @@ async def _collect_frames(app, pid, stop_after=None, max_frames=50, timeout=10.0
         await asyncio.wait_for(app(_make_scope(pid), receive, send), timeout=timeout)
     except _ClientDisconnect:
         pass                                  # 客户端主动断开（预期路径）
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass                                  # 服务端未关流（不应发生在有 stop 的用例）
     return frames
 
