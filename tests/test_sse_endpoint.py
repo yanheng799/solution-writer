@@ -118,7 +118,6 @@ def test_project_removal_closes_stream(fx_app, monkeypatch):
 
     async def scenario():
         pid = ProjectRepo(fx_app.state.db).create("P")["id"]
-        transport = httpx.ASGITransport(app=fx_app, raise_app_exceptions=False)
         # 单独驱动：先收 connected，再删项目，流应在下一个心跳点被服务端关闭
         scope = _make_scope(pid)
         got = {"frames": 0, "ended": False}
