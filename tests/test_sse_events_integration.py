@@ -75,7 +75,8 @@ def test_failed_event_with_retryable(make_app):
     assert kinds == ["connected", "file.parse.failed"], kinds
     payload = frames[1][1]
     assert payload["file_id"] == "f1"
-    assert payload["parse_error_code"] == "internal_error"
+    # M1-6：§10.4 场景③——R1/R2 校验失败归 incomplete（原 internal_error 分类升级）
+    assert payload["parse_error_code"] == "incomplete"
     assert payload["parse_error_message"]
     assert payload["retryable"] is True
 
