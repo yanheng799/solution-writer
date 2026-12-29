@@ -38,6 +38,11 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     app.include_router(
         files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
     )
+    from solution_writer.api import search as search_api
+
+    app.include_router(
+        search_api.router, prefix="/api/projects/{project_id}/search", tags=["search"]
+    )
 
     @app.get("/health")
     def health() -> dict:

@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import json
 from pathlib import Path
 
 from solution_writer.db import utc_now
@@ -19,6 +20,20 @@ from solution_writer.parser.base import (
 )
 from solution_writer.parser.mineru import MinerUError
 from solution_writer.repositories.files import FileRepo
+from solution_writer.services.chunking import chunk_document
+from solution_writer.services.ingest_store import store_chunks_and_images
+
+
+def _load_middle(parsed_dir: Path) -> dict | None:
+    """读 middle.json（防御：缺失/非 JSON/非 dict → None，页码整体置空）。"""
+    p = parsed_dir / "middle.json"
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 #: §10.1 默认解析参数（is_ocr 交由 MinerU 自动识别，不传）
 _PARSE_OPTIONS: ParseOptions = {"model_version": "vlm", "language": "ch",
@@ -104,6 +119,12 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
             await provider.download(result.zip_url, parsed_dir)   # 内部 R1/R2 校验
             if not (parsed_dir / "full.md").is_file():            # 防契约破坏/落盘失败
                 raise MinerUError("解包后 full.md 缺失", batch_id=batch_id)
+            # 切块入库（M1-3）：单事务 chunks+images（裁决 1——一个 to_thread 内完成）
+            chunks, images_rows = await asyncio.to_thread(
+                chunk_document, (parsed_dir / "full.md").read_text(encoding="utf-8"),
+                _load_middle(parsed_dir), parsed_dir)
+            await asyncio.to_thread(store_chunks_and_images, app.state.db,
+                                    row["project_id"], file_id, chunks, images_rows)
             has_middle = (parsed_dir / "middle.json").is_file()
             await asyncio.to_thread(repo.update, file_id,
                                     parse_status="completed",
