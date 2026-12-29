@@ -94,7 +94,7 @@ def test_lifespan_runs_reconcile(make_app):
     app = make_app(provider_factory=lambda: fake, **_APP_KW)
     pid = ProjectRepo(app.state.db).create("P")["id"]
     fid = _add_file(app, pid)                             # pending
-    with TestClient(app) as client:                       # lifespan 启动 → 对账
+    with TestClient(app):                                 # lifespan 启动 → 对账
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if FileRepo(app.state.db).get(fid)["parse_status"] == "completed":
