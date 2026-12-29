@@ -2,13 +2,13 @@
 import io
 import zipfile
 
-from solution_writer.parser.base import ParsePollResult, ProviderState
+from solution_writer.parser.base import ParsePollResult, ParseProgress, ProviderState
 
 #: happy path 轮询序列：(ProviderState, MinerU 原始 state)
 HAPPY_POLL_STATES = [
     (ProviderState.QUEUED, "waiting-file"),
     (ProviderState.QUEUED, "uploading"),
-    (ProviderState.RUNNING, "running"),
+    (ProviderState.RUNNING, "running", ParseProgress(extracted_pages=3, total_pages=10)),
     (ProviderState.DONE, "done"),
 ]
 
@@ -63,7 +63,9 @@ class FakeProvider:
         if self.poll_hook is not None:
             self.poll_snapshots.append(self.poll_hook())
         queue = self._queues[provider_task_id]
-        state, detail = queue.pop(0) if queue else self._poll_states[-1]
+        item = queue.pop(0) if queue else self._poll_states[-1]
+        state, detail = item[0], item[1]
+        progress = item[2] if len(item) > 2 else None   # 可选第三元素：ParseProgress
         if state is ProviderState.DONE:
             return ParsePollResult(state=state, progress=None, zip_url="http://fake/zip",
                                    error_code=None, error_message=None, detail_state=detail)
@@ -71,7 +73,7 @@ class FakeProvider:
             return ParsePollResult(state=state, progress=None, zip_url=None,
                                    error_code="E999", error_message=detail,
                                    detail_state=detail)
-        return ParsePollResult(state=state, progress=None, zip_url=None,
+        return ParsePollResult(state=state, progress=progress, zip_url=None,
                                error_code=None, error_message=None, detail_state=detail)
 
     async def download(self, zip_url, dest_dir):
