@@ -86,3 +86,8 @@ class ImageRepo:
                 "width": d["width"], "height": d["height"],
             })
         return out
+
+    def delete_by_file(self, source_file_id: str) -> None:
+        self._db.conn().execute(
+            "DELETE FROM images WHERE source_file_id = ?", (source_file_id,)
+        )

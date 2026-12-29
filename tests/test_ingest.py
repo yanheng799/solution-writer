@@ -149,12 +149,13 @@ def test_provider_failed_state_fails_mineru_failed(make_app):
     assert row["parse_error_message"] == "OCR 异常"
 
 
-def test_download_validation_failure_fails_internal_error(make_app):
+def test_download_validation_failure_fails_incomplete(make_app):
+    # M1-6：§10.4 场景③——R1/R2 校验失败归 incomplete（原 internal_error 分类升级）
     fake = FakeProvider(download_error=ParseValidationError("full.md 可见字符不足"))
     app, fid = _setup(make_app, fake)
     asyncio.run(parse_file(app, fid))
     row = FileRepo(app.state.db).get(fid)
-    assert row["parse_status"] == "failed" and row["parse_error_code"] == "internal_error"
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "incomplete"
 
 
 def test_done_without_zip_url_fails_internal_error(make_app):
@@ -276,3 +277,99 @@ def test_parse_survives_minimal_md(make_app):
     assert row["parse_status"] == "completed"
     assert app.state.db.conn().execute("SELECT COUNT(*) FROM chunks WHERE source_file_id=?",
                                        (fid,)).fetchone()[0] == 1
+
+
+# -------------------------------- 提交重试与错误分类（M1-6，§10.4）
+
+def test_submit_retry_exhausted_fails_submit_failed(make_app):
+    # 验收 1：提交失败重试耗尽 → failed(submit_failed)，全程 retryable 网络错误
+    from solution_writer.parser.mineru import MinerUError
+    fake = FakeProvider(submit_error=MinerUError("网络超时", category="submit_failed",
+                                                 retryable=True))
+    app, fid = _setup(make_app, fake, submit_retry_base_seconds=0.01)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed"
+    assert row["parse_error_code"] == "submit_failed"
+    assert fake.submit_calls == ["a.pdf"] * 4            # 初始 + 3 次重试
+
+
+def test_retry_timing_matches_backoff(make_app):
+    # 验收 4：退避时序 1×/4×/16× base（注入 base=0.01 → 0.01/0.04/0.16，±50% 容差）
+    import time
+    from solution_writer.parser.mineru import MinerUError
+    fake = FakeProvider(submit_error=MinerUError("网络超时", category="submit_failed",
+                                                 retryable=True))
+    stamps: list[float] = []
+    real_submit = FakeProvider.submit
+
+    async def timed_submit(self, file_path, filename, options):
+        stamps.append(time.monotonic())
+        return await real_submit(self, file_path, filename, options)
+
+    fake.submit = timed_submit.__get__(fake, FakeProvider)  # type: ignore[method-assign]
+    app, fid = _setup(make_app, fake, submit_retry_base_seconds=0.01)
+    asyncio.run(parse_file(app, fid))
+    gaps = [stamps[i + 1] - stamps[i] for i in range(3)]
+    expected = [0.01, 0.04, 0.16]
+    for gap, exp in zip(gaps, expected):
+        assert exp * 0.5 <= gap <= exp * 1.5 + 0.05, (gaps, expected)
+
+
+def test_retryable_error_then_success_parses(make_app):
+    # 前两次网络错、第三次成功 → 解析走完
+    from solution_writer.parser.mineru import MinerUError
+    errors = [MinerUError("e1", category="submit_failed", retryable=True),
+              MinerUError("e2", category="submit_failed", retryable=True)]
+    fake = FakeProvider()
+    real_submit = FakeProvider.submit
+
+    async def flaky_submit(self, file_path, filename, options):
+        if errors:
+            raise errors.pop(0)
+        return await real_submit(self, file_path, filename, options)
+
+    fake.submit = flaky_submit.__get__(fake, FakeProvider)  # type: ignore[method-assign]
+    app, fid = _setup(make_app, fake, submit_retry_base_seconds=0.01)
+    asyncio.run(parse_file(app, fid))
+    assert FileRepo(app.state.db).get(fid)["parse_status"] == "completed"
+
+
+def test_auth_failure_no_retry(make_app):
+    # auth_failed 不重试：仅 1 次尝试
+    from solution_writer.parser.mineru import MinerUError
+    fake = FakeProvider(submit_error=MinerUError("token 无效", category="auth_failed",
+                                                 retryable=False))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_error_code"] == "auth_failed"
+    assert len(fake.submit_calls) == 1
+
+
+def test_zip_missing_full_md_fails_incomplete(make_app):
+    # 验收 1：R1 必需项校验失败 → failed(incomplete)（§10.4 场景③）
+    from solution_writer.parser.mineru import ParseValidationError
+    fake = FakeProvider(download_error=ParseValidationError("结果包缺少 full.md"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed"
+    assert row["parse_error_code"] == "incomplete"
+
+
+def test_download_error_event_retryable(make_app):
+    # incomplete 的 SSE failed 事件 retryable=True（§10.4 场景③ retryable）
+    from solution_writer.parser.mineru import ParseValidationError
+    from solution_writer.events import subscribe
+    fake = FakeProvider(download_error=ParseValidationError("结果包缺少 full.md"))
+    app, fid = _setup(make_app, fake)
+    pid = FileRepo(app.state.db).get(fid)["project_id"]
+    q = subscribe(app, pid)
+    asyncio.run(parse_file(app, fid))
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    failed = [p for e, p in events if e == "file.parse.failed"]
+    assert failed and failed[0]["parse_error_code"] == "incomplete"
+    assert failed[0]["retryable"] is True

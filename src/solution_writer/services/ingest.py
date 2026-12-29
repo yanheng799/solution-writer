@@ -19,8 +19,10 @@ from solution_writer.parser.base import (
     ParsePollResult,
     ProviderState,
 )
-from solution_writer.parser.mineru import MinerUError
+from solution_writer.parser.mineru import MinerUError, ParseValidationError
+from solution_writer.repositories.chunks import ChunkRepo
 from solution_writer.repositories.files import FileRepo
+from solution_writer.repositories.images import ImageRepo
 from solution_writer.services.chunking import chunk_document
 from solution_writer.services.ingest_store import store_chunks_and_images
 
@@ -43,6 +45,33 @@ _PARSE_OPTIONS: ParseOptions = {"model_version": "vlm", "language": "ch",
 #: ProviderState.QUEUED 时按 MinerU 原始 state 的本地迁移（§10.3 映射行）
 _QUEUED_TRANSITIONS = {"uploading": "submitted", "pending": "submitted"}
 
+#: §10.4 提交重试：退避 base × 4^n（base=1s → 1s/4s/16s），重试 3 次（总尝试 4）
+_SUBMIT_RETRIES = 3
+_SUBMIT_RETRY_FACTOR = 4.0
+
+#: SSE file.parse.failed 的 retryable 判定（§10.4：retryable 码集）
+_RETRYABLE_CODES = {"submit_failed", "incomplete", "poll_timeout", "internal_error"}
+
+
+def _failed_payload(file_id: str, code: str, message: str) -> dict:
+    """§6.2 file.parse.failed payload；retryable 按 §10.4 错误码判定。"""
+    return {"file_id": file_id, "parse_error_code": code,
+            "parse_error_message": message, "retryable": code in _RETRYABLE_CODES}
+
+
+async def _submit_with_retry(app, provider, path, filename, options) -> str:
+    """§10.4 场景①：retryable 网络错误按 base × 4^n 退避重试 3 次，耗尽即抛
+    （编排层 except 按 MinerUError.category 落 submit_failed）。"""
+    base = app.state.settings.submit_retry_base_seconds
+    for attempt in range(_SUBMIT_RETRIES + 1):
+        try:
+            return await provider.submit(path, filename, options)
+        except MinerUError as e:
+            if not e.retryable or attempt == _SUBMIT_RETRIES:
+                raise
+            await asyncio.sleep(base * (_SUBMIT_RETRY_FACTOR ** attempt))
+    raise AssertionError("unreachable")
+
 
 def get_project_lock(app, project_id: str) -> asyncio.Lock:
     """按项目取锁；事件循环单线程内 get-or-create，dict 写无竞争。"""
@@ -50,6 +79,12 @@ def get_project_lock(app, project_id: str) -> asyncio.Lock:
     if lock is None:
         lock = app.state.project_locks[project_id] = asyncio.Lock()
     return lock
+
+
+def _clear_stored_artifacts(db, file_id: str) -> None:
+    """清残留切块与图片（重新解析前；chunks 级联清 FTS，触发器同步）。"""
+    ChunkRepo(db).delete_by_file(file_id)
+    ImageRepo(db).delete_by_file(file_id)
 
 
 def next_parse_status(current: str, result: ParsePollResult) -> str | None:
@@ -92,32 +127,36 @@ async def parse_file(app, file_id: str) -> None:
         await asyncio.to_thread(repo.update, file_id, parse_started_at=utc_now())
         provider = app.state.parser_provider_factory()
         try:
-            batch_id = await provider.submit(Path(row["stored_path"]),
-                                             row["original_filename"], _PARSE_OPTIONS)
+            batch_id = await _submit_with_retry(app, provider, Path(row["stored_path"]),
+                                                row["original_filename"], _PARSE_OPTIONS)
             await asyncio.to_thread(repo.update, file_id, mineru_batch_id=batch_id,
                                     parse_status="uploaded")
             publish(app, pid, "file.parse.status",
                     {"file_id": file_id, "parse_status": "uploaded",
                      "original_filename": row["original_filename"]})
             await _poll_loop(app, provider, batch_id, file_id, row)
-        except Exception as e:  # noqa: BLE001 — M1-2 设计：任何异常兜底 failed(internal_error)
-            fields = {"parse_status": "failed",
-                      "parse_error_code": "internal_error",
-                      "parse_error_message": str(e) or type(e).__name__,
-                      "parse_finished_at": utc_now()}
-            bid = getattr(e, "batch_id", None)       # PUT 失败场景：申请已成功，落库
-            if bid:
-                fields["mineru_batch_id"] = bid
+        except ParseValidationError as e:            # §10.4 场景③：R1/R2 必需项缺失
+            code, msg = "incomplete", str(e)
+            await _record_failure(app, repo, pid, file_id, code, msg)
+        except MinerUError as e:                     # §10.4 分类（Provider 内部产生）
+            code, msg = e.category, str(e)
+            fields = {"parse_status": "failed", "parse_error_code": code,
+                      "parse_error_message": msg, "parse_finished_at": utc_now()}
+            if e.batch_id:
+                fields["mineru_batch_id"] = e.batch_id   # PUT 失败场景：申请已成功，落库
             await asyncio.to_thread(repo.update, file_id, **fields)
-            publish(app, pid, "file.parse.failed",
-                    _failed_payload(file_id, "internal_error", fields["parse_error_message"]))
+            publish(app, pid, "file.parse.failed", _failed_payload(file_id, code, msg))
+        except Exception as e:  # noqa: BLE001 — 兜底：未预期异常
+            await _record_failure(app, repo, pid, file_id, "internal_error",
+                                  str(e) or type(e).__name__)
 
 
-def _failed_payload(file_id: str, code: str, message: str) -> dict:
-    """§6.2 file.parse.failed payload；retryable 恒 True（§10.4 所有 failed 可
-    reparse，按错误码细分属 M1-6）。"""
-    return {"file_id": file_id, "parse_error_code": code,
-            "parse_error_message": message, "retryable": True}
+async def _record_failure(app, repo, pid, file_id, code, msg) -> None:
+    """failed 落库 + SSE failed 事件（M1-6 分类分发共用出口）。"""
+    await asyncio.to_thread(repo.update, file_id,
+                            parse_status="failed", parse_error_code=code,
+                            parse_error_message=msg, parse_finished_at=utc_now())
+    publish(app, pid, "file.parse.failed", _failed_payload(file_id, code, msg))
 
 
 async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
@@ -138,10 +177,12 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
             await provider.download(result.zip_url, parsed_dir)   # 内部 R1/R2 校验
             if not (parsed_dir / "full.md").is_file():            # 防契约破坏/落盘失败
                 raise MinerUError("解包后 full.md 缺失", batch_id=batch_id)
-            # 切块入库（M1-3）：单事务 chunks+images（裁决 1——一个 to_thread 内完成）
+            # 切块入库（M1-3）：单事务 chunks+images（裁决 1——一个 to_thread 内完成）；
+            # 入库前清残留（M1-6 裁决 5：reparse/对账重新触发路径防 UNIQUE 撞库）
             chunks, images_rows = await asyncio.to_thread(
                 chunk_document, (parsed_dir / "full.md").read_text(encoding="utf-8"),
                 _load_middle(parsed_dir), parsed_dir)
+            await asyncio.to_thread(_clear_stored_artifacts, app.state.db, file_id)
             await asyncio.to_thread(store_chunks_and_images, app.state.db,
                                     row["project_id"], file_id, chunks, images_rows)
             has_middle = (parsed_dir / "middle.json").is_file()
