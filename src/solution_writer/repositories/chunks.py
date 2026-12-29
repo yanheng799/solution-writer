@@ -54,3 +54,63 @@ class ChunkRepo:
         self._db.conn().execute(
             "DELETE FROM chunks WHERE source_file_id = ?", (source_file_id,)
         )
+
+    # ------------------------------------------------- 检索分流（§9.1）
+
+    def search(self, project_id: str, query: str, top_k: int = 5,
+               category: str | None = None) -> list[dict]:
+        r"""查询分流：词条 ≥3 字符进 FTS MATCH（bm25 升序，score=-bm25）；<3 字符
+        LIKE 回退查原文列；混合取交集（AND 语义）；全短词纯 LIKE 按 chunk_index。
+
+        返回 hit 行（含 source_file_id/category/original_filename/heading_path/
+        chunk_index/page_numbers/text/score）。MATCH 词双引号包裹防 FTS5 语法注入
+        ；LIKE 词转义 %/_/\ 后按字面匹配。
+        """
+        long_terms = [w for w in query.split() if len(w) >= 3]
+        short_terms = [w for w in query.split() if 0 < len(w) < 3]
+        if not long_terms and not short_terms:
+            return []
+
+        cat_sql, cat_params = ("AND sf.category = ?", [category]) if category else ("", [])
+        base_from = ("FROM chunks c JOIN source_files sf ON sf.id = c.source_file_id"
+                     " WHERE c.project_id = ?")
+        base_params = [project_id]
+
+        def _run_match() -> list[dict]:
+            match_expr = " ".join(f'"{w}"' for w in long_terms)
+            sql = (f"SELECT c.*, sf.category, sf.original_filename,"
+                   f" bm25(chunks_fts) AS rank, -bm25(chunks_fts) AS score"
+                   f" FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid"
+                   f" JOIN source_files sf ON sf.id = c.source_file_id"
+                   f" WHERE chunks_fts MATCH ? AND c.project_id = ? {cat_sql}"
+                   f" ORDER BY rank LIMIT ?")
+            params = [match_expr, project_id, *cat_params, top_k]
+            return [dict(r) for r in self._db.conn().execute(sql, params).fetchall()]
+
+        def _run_like(term: str) -> set[int]:
+            escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+            sql = (f"SELECT c.id {base_from} AND c.text LIKE '%' || ? || '%' ESCAPE '\\'"
+                   f" {cat_sql}")
+            params = [*base_params, escaped, *cat_params]
+            return {r["id"] for r in self._db.conn().execute(sql, params).fetchall()}
+
+        if long_terms:
+            hits = _run_match()
+            for term in short_terms:                 # 混合查询：∩ 各短词 LIKE 结果
+                like_ids = _run_like(term)
+                hits = [h for h in hits if h["id"] in like_ids]
+            return hits
+
+        # 全短词：纯 LIKE（第一个词进主 SQL），按 chunk_index 排序（无 bm25）
+        escaped_first = short_terms[0].replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        sql = (f"SELECT c.*, sf.category, sf.original_filename, NULL AS score"
+               f" {base_from} AND c.text LIKE '%' || ? || '%' ESCAPE '\\'"
+               f" {cat_sql}"
+               f" ORDER BY c.chunk_index LIMIT ?")
+        params = [*base_params, escaped_first, *cat_params, top_k]
+        rows = self._db.conn().execute(sql, params).fetchall()
+        results = [dict(r) for r in rows]
+        for term in short_terms[1:]:                 # 多短词：逐词 LIKE 取交集
+            keep = _run_like(term)
+            results = [h for h in results if h["id"] in keep]
+        return results[:top_k]
