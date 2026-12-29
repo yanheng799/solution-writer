@@ -151,12 +151,12 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
         result = await provider.poll(batch_id)
         if result.state is ProviderState.DONE:
             if not result.zip_url:                   # Provider 契约破坏防御
-                raise MinerUError("DONE 但缺少 zip_url", batch_id=batch_id)
+                raise ProviderError("DONE 但缺少 zip_url", batch_id=batch_id)
             await asyncio.to_thread(repo.update, file_id, full_zip_url=result.zip_url)
             parsed_dir = Path(row["stored_path"]).parent / "parsed"
             await provider.download(result.zip_url, parsed_dir)   # 内部 R1/R2 校验
             if not (parsed_dir / "full.md").is_file():            # 防契约破坏/落盘失败
-                raise MinerUError("解包后 full.md 缺失", batch_id=batch_id)
+                raise ProviderError("解包后 full.md 缺失", batch_id=batch_id)
             # 切块入库（M1-3）：单事务 chunks+images（裁决 1——一个 to_thread 内完成）；
             # 入库前清残留（M1-6 裁决 5：reparse/对账重新触发路径防 UNIQUE 撞库）
             chunks, images_rows = await asyncio.to_thread(
