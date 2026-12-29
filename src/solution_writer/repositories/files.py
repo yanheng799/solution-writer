@@ -90,3 +90,13 @@ class FileRepo:
 
     def delete(self, file_id: str) -> None:
         self._db.conn().execute("DELETE FROM source_files WHERE id = ?", (file_id,))
+
+    def list_all(self) -> list[dict]:
+        """全表扫描（启动对账用；含 chunk_count/image_count 聚合与 list_by_project 对齐）。"""
+        rows = self._db.conn().execute(
+            "SELECT f.*,"
+            " (SELECT COUNT(*) FROM chunks c WHERE c.source_file_id = f.id) AS chunk_count,"
+            " (SELECT COUNT(*) FROM images i WHERE i.source_file_id = f.id) AS image_count"
+            " FROM source_files f ORDER BY f.rowid",
+        ).fetchall()
+        return [dict(r) for r in rows]

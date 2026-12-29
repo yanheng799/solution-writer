@@ -201,3 +201,109 @@ def test_download_bad_zip_raises(tmp_path):
     provider = _provider(tmp_path, handler)
     with pytest.raises(ParseValidationError):
         asyncio.run(provider.download("http://test/zip", tmp_path))
+
+
+# ------------------------------------------- 错误分类（M1-6，§10.4）
+
+def test_submit_http_401_is_auth_failed(tmp_path):
+    def handler(request):
+        return httpx.Response(401, json={"code": 401, "msg": "unauthorized"})
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "auth_failed" and ei.value.retryable is False
+
+
+def test_submit_http_500_is_retryable_submit_failed(tmp_path):
+    def handler(request):
+        return httpx.Response(500)
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "submit_failed" and ei.value.retryable is True
+
+
+def test_submit_429_is_retryable(tmp_path):
+    def handler(request):
+        return httpx.Response(429)
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "submit_failed" and ei.value.retryable is True
+
+
+def test_submit_code_40100_maps_auth(tmp_path):
+    def handler(request):
+        return httpx.Response(200, json={"code": 40100, "msg": "token 无效", "trace_id": "t"})
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "auth_failed" and ei.value.trace_id == "t"
+
+
+def test_submit_msg_keyword_quota_maps_quota(tmp_path):
+    def handler(request):
+        return httpx.Response(200, json={"code": 90001, "msg": "每日额度已用尽（quota）"})
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "quota_exceeded" and ei.value.retryable is False
+
+
+def test_unknown_business_code_maps_param(tmp_path):
+    def handler(request):
+        return httpx.Response(200, json={"code": 77777, "msg": "神秘错误"})
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "param_error"
+
+
+# ------------------------------------------- PUT 阶段分类（审查修复 Important-1，§10.4 场景①）
+
+def test_put_http_500_is_retryable_submit_failed(tmp_path):
+    # PUT 是 §10.4 场景① 的一部分：5xx → submit_failed retryable（编排层重试）
+    def handler(request):
+        if request.url.path.endswith("/file-urls/batch"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "batch_id": "b-put", "file_urls": ["http://test/put"]}})
+        return httpx.Response(500)
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "submit_failed" and ei.value.retryable is True
+    assert ei.value.batch_id == "b-put"                      # 申请已成功，落库凭据
+
+
+def test_put_http_401_is_auth_failed(tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/file-urls/batch"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "batch_id": "b-put", "file_urls": ["http://test/put"]}})
+        return httpx.Response(401)
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "auth_failed" and ei.value.retryable is False
+
+
+def test_put_network_error_is_retryable(tmp_path):
+    # PUT 网络异常（连接重置等）→ submit_failed retryable
+    def handler(request):
+        if request.url.path.endswith("/file-urls/batch"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "batch_id": "b-put", "file_urls": ["http://test/put"]}})
+        raise httpx.ConnectError("connection reset")
+
+    provider = _provider(tmp_path, handler)
+    with pytest.raises(MinerUError) as ei:
+        asyncio.run(_submit(provider, tmp_path))
+    assert ei.value.category == "submit_failed" and ei.value.retryable is True

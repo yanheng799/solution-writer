@@ -135,6 +135,34 @@ def get_file(project_id: str, file_id: str, db: Annotated[Database, Depends(get_
     return _detail(row)
 
 
+@router.post("/{file_id}/reparse", status_code=202)
+def reparse_file(
+    project_id: str,
+    file_id: str,
+    request: Request,
+    db: Annotated[Database, Depends(get_db)],
+) -> JSONResponse:
+    """失败文件重新解析（§5.3）：重置状态与产物字段后重走全流程；新 batch_id
+    在 submit 后天然覆写；仅 failed 可重解析（409 parse_not_failed）。"""
+    _require_project(db, project_id)
+    row = FileRepo(db).get(file_id)
+    if row is None or row["project_id"] != project_id:
+        raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
+    if row["parse_status"] != "failed":
+        raise ApiError(409, "parse_not_failed", "仅 failed 状态可重新解析")
+    FileRepo(db).update(file_id, parse_status="pending", parse_error_code=None,
+                        parse_error_message=None, markdown_path=None,
+                        middle_json_path=None, full_zip_url=None)
+    fresh = FileRepo(db).get(file_id)
+    body = {"id": fresh["id"], "project_id": fresh["project_id"],
+            "category": fresh["category"], "original_filename": fresh["original_filename"],
+            "parse_status": fresh["parse_status"], "file_size": fresh["file_size"],
+            "mime_type": fresh["mime_type"], "markdown_path": fresh["markdown_path"],
+            "created_at": fresh["created_at"], "updated_at": fresh["updated_at"]}
+    return JSONResponse(status_code=202, content=body,
+                        background=BackgroundTask(schedule_parse, request.app, file_id))
+
+
 @router.delete("/{file_id}", status_code=204)
 def delete_file(
     project_id: str,

@@ -169,3 +169,57 @@ def test_markdown_completed_200(client, app, tmp_path):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/markdown")
     assert "# 标题" in resp.text
+
+
+# ------------------------------------------- reparse（M1-6，§5.3）
+
+def test_reparse_failed_file_202_resets(make_app):
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from solution_writer.events import subscribe
+    from solution_writer.parser.mineru import MinerUError
+    from solution_writer.services.ingest import parse_file
+    from tests.fakes import FakeProvider
+    from tests.test_sse_endpoint import _add_file
+
+    fake = FakeProvider(submit_error=MinerUError("第一次失败", category="internal_error"))
+    app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
+                   poll_base_interval=0.01)
+    client = TestClient(app)
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    fid = _add_file(app, pid)
+    asyncio.run(parse_file(app, fid))
+    assert FileRepo(app.state.db).get(fid)["parse_status"] == "failed"
+    q = subscribe(app, pid)
+
+    fake._submit_error = None                              # 第二次解析可成功
+    resp = client.post(f"/api/projects/{pid}/files/{fid}/reparse")
+    assert resp.status_code == 202
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "completed"              # background 重走全流程成功
+    assert row["parse_error_code"] is None
+    evt, payload = q.get_nowait()
+    assert evt == "file.parse.status" and payload["parse_status"] == "uploaded"
+
+
+def test_reparse_non_failed_409(client, app):
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    fid_pending = _add_pending_file(app, pid)
+    resp = client.post(f"/api/projects/{pid}/files/{fid_pending}/reparse")
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "parse_not_failed"
+    fid_done = _add_pending_file(app, pid, name="b.pdf")
+    FileRepo(app.state.db).update(fid_done, parse_status="completed")
+    assert client.post(f"/api/projects/{pid}/files/{fid_done}/reparse").status_code == 409
+    fid_up = _add_pending_file(app, pid, name="c.pdf")
+    FileRepo(app.state.db).update(fid_up, parse_status="uploaded")
+    assert client.post(f"/api/projects/{pid}/files/{fid_up}/reparse").status_code == 409
+
+
+def test_reparse_missing_404(client):
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    resp = client.post(f"/api/projects/{pid}/files/missing/reparse")
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "file_not_found"

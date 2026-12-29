@@ -20,13 +20,23 @@ from solution_writer.parser.mineru import MinerUProvider
 
 def create_app(settings: Settings | None = None, parser_provider_factory=None) -> FastAPI:
     """组装 app；parser_provider_factory 供测试注入 FakeProvider（issue #5）。"""
+    from contextlib import asynccontextmanager
+
     settings = settings or Settings()
     db = init_db(settings.data_dir / "solution_writer.db")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        from solution_writer.services.ingest import reconcile_on_startup
+
+        reconcile_on_startup(app)                         # §10.3 启动对账
+        yield
 
     app = FastAPI(
         title="solution-writer",
         description="AgentScope 驱动的技术方案写作智能体",
         version=__version__,
+        lifespan=lifespan,
     )
     app.state.settings = settings
     app.state.db = db
