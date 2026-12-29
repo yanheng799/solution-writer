@@ -25,6 +25,24 @@ uv run pytest
 uv run ruff check .
 ```
 
+## 解析与事件流（curl 演示）
+
+```bash
+# 1. 配置 token 并启动
+cp .env.example .env   # 填入 MINERU_API_TOKEN
+uv run solution-writer
+
+# 2. 终端 A：订阅项目事件流（connected 快照 + 实时事件 + 15s 心跳）
+curl -N http://127.0.0.1:8000/api/projects/<PID>/events
+
+# 3. 终端 B：创建项目并上传（解析自动触发，终端 A 实时可见状态迁移）
+curl -s -X POST http://127.0.0.1:8000/api/projects -H 'Content-Type: application/json' -d '{"name": "演示项目"}'
+curl -s -X POST http://127.0.0.1:8000/api/projects/<PID>/files   -F 'file=@需求书.pdf' -F 'category=project_material'
+
+# 4. 检索验证（M1-3）
+curl -s -X POST http://127.0.0.1:8000/api/projects/<PID>/search   -H 'Content-Type: application/json' -d '{"query": "核心交换机", "top_k": 5}'
+```
+
 ## 目录结构
 
 ```
