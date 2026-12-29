@@ -8,6 +8,7 @@ def test_eval_script_runs_on_empty_corpus(tmp_path):
     r = subprocess.run(
         [sys.executable, "-I", "scripts/eval_retrieval.py",
          "--data-dir", str(tmp_path / "empty"), "--queries", "scripts/queries.json"],
+        check=False,
         capture_output=True, text=True, timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
