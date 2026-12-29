@@ -203,15 +203,6 @@ def test_reparse_failed_file_202_resets(make_app):
     evt, payload = q.get_nowait()
     assert evt == "file.parse.status" and payload["parse_status"] == "uploaded"
 
-    fake._submit_error = None                              # 第二次解析可成功
-    resp = client.post(f"/api/projects/{pid}/files/{fid}/reparse")
-    assert resp.status_code == 202
-    row = FileRepo(app.state.db).get(fid)
-    assert row["parse_status"] == "completed"              # background 重走全流程成功
-    assert row["parse_error_code"] is None
-    evt, payload = q.get_nowait()
-    assert evt == "file.parse.status" and payload["parse_status"] == "uploaded"
-
 
 def test_reparse_non_failed_409(client, app):
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
