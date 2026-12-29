@@ -31,8 +31,8 @@ def test_queries_json_has_30_todos_grouped():
 
 def test_eval_skips_todo_entries_and_reports(make_app):
     # 审查重点 1：占位条目 skipped、不除零、退出 0、输出标注进度
-    from tests.fakes import make_parsed_zip
     from solution_writer.repositories.projects import ProjectRepo
+    from tests.fakes import FakeProvider, make_parsed_zip
     fake = FakeProvider(zip_bytes=make_parsed_zip(md="# 标题\n\n核心交换机 S12700E 内容成块。"))
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
