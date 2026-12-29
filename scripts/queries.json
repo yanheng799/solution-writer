@@ -1,0 +1,5 @@
+[
+  {"id": "q1", "query": "核心交换机", "expect_file": "需求书.pdf", "expect_heading": "1 概述", "kind": "term"},
+  {"id": "q2", "query": "带宽", "expect_file": "需求书.pdf", "expect_heading": "2 带宽规划", "kind": "short"},
+  {"id": "q3", "query": "S12700E", "expect_file": "需求书.pdf", "expect_heading": "1 概述", "kind": "model"}
+]

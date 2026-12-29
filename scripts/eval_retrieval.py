@@ -1,0 +1,77 @@
+"""检索评测脚本骨架（docs/m1-design.md §9.4，M1-3 交付可空跑版）。
+
+对 data 目录内的已入库语料逐条跑 queries.json，输出逐条命中与 §9.4 三指标
+（top-5 命中率 / 参数溯源 top-3 命中率 / 短词回退命中率）并对照达标线
+80%/90%/70% 标注。只读库，不写任何数据。
+
+用法：uv run python scripts/eval_retrieval.py [--data-dir ./data] [--queries scripts/queries.json]
+真实 30 条查询集与语料标注由 M1 验收阶段补充（当前 queries.json 为 3 条样例占位）。
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from solution_writer.db import init_db                       # noqa: E402
+from solution_writer.repositories.projects import ProjectRepo  # noqa: E402
+from solution_writer.services.search import search_project   # noqa: E402
+
+THRESHOLDS = {"top5": 0.80, "top3": 0.90, "short": 0.70}
+
+
+def _hit_at(hits: list[dict], q: dict, k: int) -> bool:
+    """期望块（expect_file+expect_heading 章节内任意块）出现在前 k 名即命中。"""
+    for h in hits[:k]:
+        if h["original_filename"] == q["expect_file"] and h["heading_path"] == q["expect_heading"]:
+            return True
+    return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="FTS5 ranked 检索评测（§9.4）")
+    parser.add_argument("--data-dir", default="./data")
+    parser.add_argument("--queries", default="scripts/queries.json")
+    args = parser.parse_args()
+
+    queries = json.loads(Path(args.queries).read_text(encoding="utf-8"))
+    db = init_db(Path(args.data_dir) / "solution_writer.db")
+    projects = ProjectRepo(db).list()
+    if not projects:
+        print("语料为空，评估 0 条查询")
+        return 0
+
+    results = []
+    for pid_row in projects:
+        pid = pid_row["id"]
+        for q in queries:
+            hits = search_project(db, pid, q["query"], top_k=5,
+                                  category=None)
+            results.append({
+                "query": q, "hits": hits,
+                "top5": _hit_at(hits, q, 5), "top3": _hit_at(hits, q, 3),
+            })
+
+    n = len(results)
+    short = [r for r in results if r["query"].get("kind") == "short"]
+    m_top5 = sum(1 for r in results if r["top5"]) / n if n else 0.0
+    m_top3 = sum(1 for r in results if r["top3"]) / n if n else 0.0
+    m_short = (sum(1 for r in short if r["top5"]) / len(short)) if short else 0.0
+
+    print(f"评估 {n} 条查询（{len(projects)} 个项目）\n")
+    for r in results:
+        mark = "PASS" if r["top5"] else "MISS"
+        print(f"[{mark}] {r['query']['id']} {r['query']['query']!r} → "
+              f"{len(r['hits'])} hits, top 命中 {r['query']['expect_heading'] or '?'}")
+    print(f"\n指标（达标线：top-5 ≥{THRESHOLDS['top5']:.0%} / "
+          f"top-3 ≥{THRESHOLDS['top3']:.0%} / 短词 ≥{THRESHOLDS['short']:.0%}）:")
+    print(f"  top-5 命中率      {m_top5:.0%}  {'PASS' if m_top5 >= THRESHOLDS['top5'] else 'FAIL'}")
+    print(f"  参数溯源 top-3    {m_top3:.0%}  {'PASS' if m_top3 >= THRESHOLDS['top3'] else 'FAIL'}")
+    print(f"  短词回退命中率    {m_short:.0%}  {'PASS' if m_short >= THRESHOLDS['short'] else 'FAIL'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
