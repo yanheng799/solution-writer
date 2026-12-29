@@ -120,3 +120,47 @@ def test_pages_aligned_or_cleared():
     assert all(c["page_numbers"] == "" for c in cs2)        # 裁决 4：长度差异 >20% 置空
     weird = {"unexpected": "shape"}
     assert all(c["page_numbers"] == "" for c in _chunks(SAMPLE_MD, middle=weird))
+
+
+def test_short_section_len_ignores_slash_in_body():
+    # 审查修复 I2：正文含 / 的节不得被误判为短节（split("/") 截断 bug）
+    md = ("# 第一节\n\n"
+          "第一节正文内容，足够长以独立成块保持节语义完整不被合并处理。\n\n"
+          "# 第二节\n\n"
+          "详见 https://example.com/docs/network/design 规范中的完整描述与配图说明。\n")
+    cs = _chunks(md)
+    assert any(c["heading_path"] == "第二节" for c in cs)     # 第二节不被吸并
+    assert any("example.com" in c["text"] for c in cs)
+
+
+def test_table_shares_one_seq_for_page_alignment():
+    # 审查修复 I3：整张表占一个 seq（与 content_list 元素一一对应），表后段落页码不错位。
+    # 每段 ~460 可见字符（>400 聚合下限）→ 各自独立成块，页码可逐块断言。
+    def para(head: str) -> str:
+        return head + "填充内容。" * 90 + "\n\n"
+
+    md = ("# 标题\n\n"
+          + para("第一段内容，表格之前。")
+          + para("第二段内容，表格之前。")
+          + para("第三段内容，表格之前。")
+          + "| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+          + para("第四段内容，表格之后。")
+          + para("第五段内容，表格之后。")
+          + para("第六段内容，表格之后。"))
+    middle = {"pdf_parse_result": [
+        {"type": "text", "text": "第一段", "page_idx": 0},
+        {"type": "text", "text": "第二段", "page_idx": 1},
+        {"type": "text", "text": "第三段", "page_idx": 2},
+        {"type": "table", "table_body": "...", "page_idx": 3},
+        {"type": "text", "text": "第四段", "page_idx": 4},
+        {"type": "text", "text": "第五段", "page_idx": 5},
+        {"type": "text", "text": "第六段", "page_idx": 6},
+    ]}
+    cs = _chunks(md, middle=middle)
+    assert len(cs) == 7                                       # 6 段各一块 + 表 1 块
+    assert cs[0]["page_numbers"] == "0"
+    assert cs[1]["page_numbers"] == "1"
+    assert cs[2]["page_numbers"] == "2"
+    assert cs[3]["page_numbers"] == "3" and "|" in cs[3]["text"]
+    assert cs[4]["page_numbers"] == "4"                       # 修复前错位为空/错值
+    assert cs[6]["page_numbers"] == "6"

@@ -18,6 +18,7 @@ _TITLE_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _DEEP_TITLE_RE = re.compile(r"^#{5,}\s*")
 _IMAGE_LINE_RE = re.compile(r"^!\[.*?\]\((.*?)\)\s*$")
 _SENT_SPLIT_RE = re.compile(r"(?<=[。！？])")
+_TABLE_TAG_RE = re.compile(r"\s*\[表格分片 \d+/\d+\]")   # 短节统计时剥离分片标注
 
 TARGET_MIN = 400      # 聚合目标下限（§8.1）
 TARGET_MAX = 800      # 聚合目标上限（§8.1）
@@ -90,17 +91,21 @@ def _aggregate(paras: list[dict]) -> list[dict]:
     return blocks
 
 
-def _table_chunks(rows: list[dict]) -> list[dict]:
-    """表格独立成块（规则 3）；>1000 按行重组 ≤1000 分片，尾部 [表格分片 i/n]。"""
+def _table_chunks(group: dict) -> list[dict]:
+    """表格独立成块（规则 3）；>1000 按行重组 ≤1000 分片，尾部 [表格分片 i/n]。
+
+    group 为整张表的扫描组（lines 为行条目）；所有分片共享该表的 seq
+    （审查修复 I3——content_list 元素语义对齐）。
+    """
+    rows = group["lines"]
     if not rows:
         return []
-    table_text = "".join(r["text"] for r in rows)
-    start, end = rows[0]["start"], rows[-1]["end"]
-    seqs = {s for r in rows for s in r["seqs"]}
+    table_text = group["text"]
+    start, end, seqs = group["start"], group["end"], group["seqs"]
     # 表格分片按原文长度判定（含 | 结构符）；段落聚合仍用可见中文字符
     if len(table_text) <= SPLIT_LIMIT:
         return [{"text": table_text, "char_start": start, "char_end": end,
-                 "seqs": seqs}]
+                 "seqs": set(seqs)}]
     groups: list[list[dict]] = []
     cur: list[dict] = []
     cur_len = 0
@@ -115,7 +120,7 @@ def _table_chunks(rows: list[dict]) -> list[dict]:
     n = len(groups)
     return [{"text": "".join(r["text"] for r in g) + f"\n[表格分片 {i}/{n}]",
              "char_start": g[0]["start"], "char_end": g[-1]["end"],
-             "seqs": {s for r in g for s in r["seqs"]}}
+             "seqs": set(seqs)}
             for i, g in enumerate(groups, start=1)]
 
 
@@ -143,7 +148,9 @@ def chunk_document(text: str, middle: dict | None = None,
     序号，未引用 None)/page_no(对齐成功时取引用所在内容组页码)。图片登记以磁盘
     为准（裁决 3）：md 引用但磁盘缺失的图不登记。
     """
-    # ---- 扫描：内容组（para/table/image 带全局 seq）按节归组 ----
+    # ---- 扫描：内容组（para/table/image 各占一个 seq）按节归组 ----
+    # 整张表共享一个 seq（审查修复 I3）：content_list 里一张表是一个元素，
+    # 顺序映射才不错位；连续 | 行累积为一个 table group。
     sections: list[dict] = []          # {heading_path, groups}
     stack: list[str] = []
     groups: list[dict] = []
@@ -152,6 +159,7 @@ def chunk_document(text: str, middle: dict | None = None,
     buf: list[str] = []
     buf_start = 0
     buf_seq = -1
+    table_buf: list[dict] = []
 
     def close_buf():
         nonlocal buf, buf_seq, seq
@@ -159,8 +167,18 @@ def chunk_document(text: str, middle: dict | None = None,
             joined = "".join(buf)
             groups.append({"kind": "para", "text": joined, "start": buf_start,
                            "end": buf_start + len(joined), "seqs": (buf_seq,)})
-            seq += 1                     # 每个内容组（段落/表格行/图片行）占一个 seq
+            seq += 1                     # 每个内容组（段落/表格/图片行）占一个 seq
             buf = []
+
+    def close_table():
+        nonlocal table_buf, seq
+        if table_buf:
+            text = "".join(r["text"] for r in table_buf)
+            groups.append({"kind": "table", "text": text, "start": table_buf[0]["start"],
+                           "end": table_buf[-1]["end"], "seqs": (seq,),
+                           "lines": table_buf})
+            seq += 1
+            table_buf = []
 
     for line in text.splitlines(keepends=True):
         end = offset + len(line)
@@ -168,6 +186,7 @@ def chunk_document(text: str, middle: dict | None = None,
         m = _TITLE_RE.match(stripped)
         if m:
             close_buf()
+            close_table()
             if groups:
                 sections.append({"heading_path": " > ".join(stack), "groups": groups})
                 groups = []
@@ -175,6 +194,7 @@ def chunk_document(text: str, middle: dict | None = None,
             del stack[level - 1:]
             stack.append(m.group(2))
         elif _DEEP_TITLE_RE.match(stripped):
+            close_table()
             if not buf:
                 buf_start = offset
                 buf_seq = seq
@@ -182,25 +202,27 @@ def chunk_document(text: str, middle: dict | None = None,
             buf.append(line)
         elif stripped.startswith("|"):
             close_buf()
-            seq += 1
-            groups.append({"kind": "table", "text": line, "start": offset,
-                           "end": end, "seqs": (seq - 1,)})
+            table_buf.append({"text": line, "start": offset, "end": end})
         elif not stripped:
             close_buf()
+            close_table()                 # 空行结束当前表（相邻两张表各自独立）
         else:
             if _IMAGE_LINE_RE.match(stripped):
                 close_buf()
+                close_table()
                 seq += 1                  # 图片独立行整行剔除（规则 4），占序号
                 groups.append({"kind": "image", "text": stripped, "start": offset,
                                "end": end, "seqs": (seq - 1,),
                                "ref": _IMAGE_LINE_RE.match(stripped).group(1)})
             else:
+                close_table()
                 if not buf:
                     buf_start = offset
                     buf_seq = seq
                 buf.append(line)
         offset = end
     close_buf()
+    close_table()
     if groups:
         sections.append({"heading_path": " > ".join(stack), "groups": groups})
 
@@ -211,7 +233,8 @@ def chunk_document(text: str, middle: dict | None = None,
         paras = [g for g in sec["groups"] if g["kind"] == "para"]
         tables = [g for g in sec["groups"] if g["kind"] == "table"]
         items += _aggregate(paras)
-        items += _table_chunks(tables)
+        for t in tables:                          # 每张表独立成块（审查修复 M1 同步收口）
+            items += _table_chunks(t)
         items.sort(key=lambda x: x["char_start"])
         for it in items:
             chunks.append({"chunk_index": len(chunks),
@@ -223,8 +246,7 @@ def chunk_document(text: str, middle: dict | None = None,
     # ---- 短节合并（规则 5）：节内容（段落+表格）<50 → 并入前块，heading_path 沿用前块 ----
     merged: list[dict] = []
     for sec, sec_chunks in _by_section(chunks):
-        body = sum(_visible_len(c["text"].replace("[表格分片", "").split("/", 1)[0])
-                   for c in sec_chunks)
+        body = sum(_visible_len(_TABLE_TAG_RE.sub("", c["text"])) for c in sec_chunks)
         if merged and body < SHORT_SECTION:
             prev = merged[-1]
             for c in sec_chunks:

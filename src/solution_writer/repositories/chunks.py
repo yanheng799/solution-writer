@@ -76,15 +76,20 @@ class ChunkRepo:
                      " WHERE c.project_id = ?")
         base_params = [project_id]
 
-        def _run_match() -> list[dict]:
-            match_expr = " ".join(f'"{w}"' for w in long_terms)
+        def _run_match(limit: int | None) -> list[dict]:
+            # FTS5 字符串内 "" 是转义引号——词条内嵌 " 翻倍后按字面匹配（审查修复 C1）
+            match_expr = " ".join(f'"{w.replace(chr(34), chr(34) * 2)}"' for w in long_terms)
             sql = (f"SELECT c.*, sf.category, sf.original_filename,"
                    f" bm25(chunks_fts) AS rank, -bm25(chunks_fts) AS score"
                    f" FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid"
                    f" JOIN source_files sf ON sf.id = c.source_file_id"
                    f" WHERE chunks_fts MATCH ? AND c.project_id = ? {cat_sql}"
-                   f" ORDER BY rank LIMIT ?")
-            params = [match_expr, project_id, *cat_params, top_k]
+                   f" ORDER BY rank")
+            params = [match_expr, project_id, *cat_params]
+            if limit is not None:
+                sql += " LIMIT ?"
+                params.append(limit)
+            return [dict(r) for r in self._db.conn().execute(sql, params).fetchall()]
             return [dict(r) for r in self._db.conn().execute(sql, params).fetchall()]
 
         def _run_like(term: str) -> set[int]:
@@ -95,19 +100,21 @@ class ChunkRepo:
             return {r["id"] for r in self._db.conn().execute(sql, params).fetchall()}
 
         if long_terms:
-            hits = _run_match()
+            # 有短词时 MATCH 不截断（审查修复 I1）：交集后再取 top_k，防窗口外命中被吞
+            hits = _run_match(None if short_terms else top_k)
             for term in short_terms:                 # 混合查询：∩ 各短词 LIKE 结果
                 like_ids = _run_like(term)
                 hits = [h for h in hits if h["id"] in like_ids]
-            return hits
+            return hits[:top_k]
 
-        # 全短词：纯 LIKE（第一个词进主 SQL），按 chunk_index 排序（无 bm25）
+        # 全短词：纯 LIKE（第一个词进主 SQL），按 chunk_index 排序（无 bm25）；
+        # LIMIT 在全部交集之后（审查修复 I1）
         escaped_first = short_terms[0].replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
         sql = (f"SELECT c.*, sf.category, sf.original_filename, NULL AS score"
                f" {base_from} AND c.text LIKE '%' || ? || '%' ESCAPE '\\'"
                f" {cat_sql}"
-               f" ORDER BY c.chunk_index LIMIT ?")
-        params = [*base_params, escaped_first, *cat_params, top_k]
+               f" ORDER BY c.chunk_index")
+        params = [*base_params, escaped_first, *cat_params]
         rows = self._db.conn().execute(sql, params).fetchall()
         results = [dict(r) for r in rows]
         for term in short_terms[1:]:                 # 多短词：逐词 LIKE 取交集

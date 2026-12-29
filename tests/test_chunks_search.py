@@ -70,6 +70,25 @@ def test_fts_syntax_chars_are_safe(seeded):
         _search(seeded, q)                                   # 不抛异常即通过
 
 
+def test_embedded_quote_safe(seeded):
+    # 审查修复 C1：词条内嵌双引号提前终止 FTS 字符串 → 不得 500
+    assert _search(seeded, '核心"交换机') == []               # 字面不匹配 → 空结果
+    assert _search(seeded, 'a"b') == []
+
+
+def test_embedded_quote_still_matches_when_escaped(seeded):
+    # 引号翻倍转义后，含引号词条仍按字面参与匹配
+    db, pid = seeded
+    fid = FileRepo(db).create(file_id="fid-q", project_id=pid, category="project_material",
+                              original_filename="q.md", stored_path="/x", file_size=1,
+                              mime_type="text/markdown")["id"]
+    ChunkRepo(db).bulk_insert(pid, fid, [
+        {"chunk_index": 0, "heading_path": "h", "text": '带引号词 "特殊" 的正文内容若干。',
+         "page_numbers": "", "char_start": 0, "char_end": 0}])
+    hits = _search(seeded, '"特殊"')
+    assert len(hits) == 1
+
+
 def test_like_wildcards_escaped(seeded):
     # 审查重点 2：%/_ 按字面匹配，不得全表通配
     assert _search(seeded, "%%") == []
@@ -82,3 +101,22 @@ def test_top_k_limits_results(seeded):
 
 def test_no_hits_empty(seeded):
     assert _search(seeded, "不存在的词组") == []
+
+
+def test_intersection_after_limit_no_recall_loss(app):
+    # 审查修复 I1 回归：AND 命中块排在 MATCH 窗口外时仍须命中（交集在 LIMIT 后）
+    db = app.state.db
+    pid = ProjectRepo(db).create("P")["id"]
+    FileRepo(db).create(file_id="f-w", project_id=pid, category="project_material",
+                        original_filename="w.md", stored_path="/x", file_size=1,
+                        mime_type="text/markdown")
+    rows = [{"chunk_index": i, "heading_path": "h",
+             "text": f"核心交换机核心交换机核心交换机内容{i}", "page_numbers": "",
+             "char_start": 0, "char_end": 0} for i in range(8)]   # tf 高的短块霸榜前 5
+    filler = "说明性填充文字。" * 200                              # 长块稀释 bm25 → 排名靠后
+    rows.append({"chunk_index": 8, "heading_path": "h",
+                 "text": f"核心交换机与带宽的联合说明块。{filler}", "page_numbers": "",
+                 "char_start": 0, "char_end": 0})
+    ChunkRepo(db).bulk_insert(pid, "f-w", rows)
+    hits = ChunkRepo(db).search(pid, "核心交换机 带宽", top_k=5)
+    assert len(hits) == 1 and hits[0]["chunk_index"] == 8
