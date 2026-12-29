@@ -1,5 +1,212 @@
 [
-  {"id": "q1", "query": "核心交换机", "expect_file": "需求书.pdf", "expect_heading": "1 概述", "kind": "term"},
-  {"id": "q2", "query": "带宽", "expect_file": "需求书.pdf", "expect_heading": "2 带宽规划", "kind": "short"},
-  {"id": "q3", "query": "S12700E", "expect_file": "需求书.pdf", "expect_heading": "1 概述", "kind": "model"}
+  {
+    "id": "q01",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #1",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q02",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #2",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q03",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #3",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q04",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #4",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q05",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #5",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q06",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #6",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q07",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #7",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q08",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #8",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q09",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #9",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q10",
+    "kind": "term",
+    "query": "TODO: 中文术语（≥3字，如：核心交换机） #10",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q11",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #1",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q12",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #2",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q13",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #3",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q14",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #4",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q15",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #5",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q16",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #6",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q17",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #7",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q18",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #8",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q19",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #9",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q20",
+    "kind": "short",
+    "query": "TODO: 两字词（如：带宽） #10",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q21",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #1",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q22",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #2",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q23",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #3",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q24",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #4",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q25",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #5",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q26",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #6",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q27",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #7",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q28",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #8",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q29",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #9",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  },
+  {
+    "id": "q30",
+    "kind": "model",
+    "query": "TODO: 型号参数（如：S12700E） #10",
+    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
+    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+  }
 ]
