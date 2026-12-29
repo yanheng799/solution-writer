@@ -25,7 +25,7 @@ def _seed(make_app, fake=None):
     fid = client.post(f"/api/projects/{pid}/files",
                       files={"file": ("需求书.pdf", b"%PDF", "application/pdf")},
                       data={"category": "project_material"}).json()["id"]
-    asyncio.run(parse_file(app, fid))
+    asyncio.run(parse_file(app.state.ctx, fid))
     assert client.get(f"/api/projects/{pid}/files/{fid}").json()["parse_status"] == "completed"
     return app, client, pid
 

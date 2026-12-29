@@ -13,6 +13,7 @@ from solution_writer import __version__
 from solution_writer.api import files as files_api
 from solution_writer.api import projects as projects_api
 from solution_writer.api.errors import install_error_handlers
+from solution_writer.app_context import AppContext
 from solution_writer.config import Settings
 from solution_writer.db import init_db
 from solution_writer.parser.mineru import MinerUProvider
@@ -29,7 +30,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     async def lifespan(app: FastAPI):
         from solution_writer.services.ingest import reconcile_on_startup
 
-        reconcile_on_startup(app)                         # §10.3 启动对账
+        reconcile_on_startup(app.state.ctx)               # §10.3 启动对账
         yield
 
     app = FastAPI(
@@ -38,12 +39,10 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
         version=__version__,
         lifespan=lifespan,
     )
-    app.state.settings = settings
-    app.state.db = db
-    app.state.parser_provider_factory = parser_provider_factory or (
-        lambda: MinerUProvider(settings))
-    app.state.project_locks: dict = {}
-    app.state.event_buses: dict = {}
+    app.state.ctx = AppContext(
+        db=db, settings=settings,
+        parser_provider_factory=parser_provider_factory or (
+            lambda: MinerUProvider(settings)))
     install_error_handlers(app)
     app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
     app.include_router(

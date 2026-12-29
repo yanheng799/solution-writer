@@ -12,6 +12,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from solution_writer.app_context import AppContext
 from solution_writer.domain.models import RESUMABLE_STATUSES, RETRYABLE_PARSE_CODES
 from solution_writer.events import publish
 from solution_writer.parser.base import (
@@ -61,10 +62,10 @@ def _failed_payload(file_id: str, code: str, message: str) -> dict:
             "parse_error_message": message, "retryable": code in RETRYABLE_PARSE_CODES}
 
 
-async def _submit_with_retry(app, provider, path, filename, options) -> str:
+async def _submit_with_retry(ctx: AppContext, provider, path, filename, options) -> str:
     """§10.4 场景①：retryable 网络错误按 base × 4^n 退避重试 3 次，耗尽即抛
     （编排层 except 按 MinerUError.category 落 submit_failed）。"""
-    base = app.state.settings.submit_retry_base_seconds
+    base = ctx.settings.submit_retry_base_seconds
     for attempt in range(_SUBMIT_RETRIES + 1):
         try:
             return await provider.submit(path, filename, options)
@@ -75,11 +76,11 @@ async def _submit_with_retry(app, provider, path, filename, options) -> str:
     raise AssertionError("unreachable")
 
 
-def get_project_lock(app, project_id: str) -> asyncio.Lock:
+def get_project_lock(ctx: AppContext, project_id: str) -> asyncio.Lock:
     """按项目取锁；事件循环单线程内 get-or-create，dict 写无竞争。"""
-    lock = app.state.project_locks.get(project_id)
+    lock = ctx.project_locks.get(project_id)
     if lock is None:
-        lock = app.state.project_locks[project_id] = asyncio.Lock()
+        lock = ctx.project_locks[project_id] = asyncio.Lock()
     return lock
 
 
@@ -89,15 +90,15 @@ def _clear_stored_artifacts(db, file_id: str) -> None:
     ImageRepo(db).delete_by_file(file_id)
 
 
-async def parse_file(app, file_id: str) -> None:
+async def parse_file(ctx: AppContext, file_id: str) -> None:
     """单文件解析编排：拿锁 → token 检查 → submit → 轮询 → 下载校验 → 终态落库。
 
     SSE 埋点（§6.2）：publish 只在协程体内调用（asyncio.Queue 非线程安全）。
     """
-    settings = app.state.settings
-    repo = FileRepo(app.state.db)
+    settings = ctx.settings
+    repo = FileRepo(ctx.db)
     row = await asyncio.to_thread(repo.get, file_id)
-    async with get_project_lock(app, row["project_id"]):
+    async with get_project_lock(ctx, row["project_id"]):
         row = await asyncio.to_thread(repo.get, file_id)
         pid = row["project_id"]
         if row["parse_status"] != "pending":
@@ -106,43 +107,43 @@ async def parse_file(app, file_id: str) -> None:
             msg = "MINERU_API_TOKEN 未配置：在 .env 配置后可重新解析"
             await asyncio.to_thread(record_failure, repo, file_id,
                                     "parse_unavailable", msg)
-            publish(app, pid, "file.parse.failed",
+            publish(ctx, pid, "file.parse.failed",
                     _failed_payload(file_id, "parse_unavailable", msg))
             return
         await asyncio.to_thread(mark_started, repo, file_id)
-        provider = app.state.parser_provider_factory()
+        provider = ctx.parser_provider_factory()
         try:
-            batch_id = await _submit_with_retry(app, provider, Path(row["stored_path"]),
+            batch_id = await _submit_with_retry(ctx, provider, Path(row["stored_path"]),
                                                 row["original_filename"], _PARSE_OPTIONS)
             await asyncio.to_thread(mark_uploaded, repo, file_id, batch_id)
-            publish(app, pid, "file.parse.status",
+            publish(ctx, pid, "file.parse.status",
                     {"file_id": file_id, "parse_status": "uploaded",
                      "original_filename": row["original_filename"]})
-            await _poll_loop(app, provider, batch_id, file_id, row)
+            await _poll_loop(ctx, provider, batch_id, file_id, row)
         except ParseValidationError as e:            # §10.4 场景③：R1/R2 必需项缺失
             code, msg = "incomplete", str(e)
-            await _record_failure(app, repo, pid, file_id, code, msg)
+            await _record_failure(ctx, repo, pid, file_id, code, msg)
         except ProviderError as e:                   # §10.4 分类（Provider 契约，base.py）
             await asyncio.to_thread(record_failure, repo, file_id, e.category, str(e),
                                     batch_id=e.batch_id)  # PUT 失败：申请已成功，落库
-            publish(app, pid, "file.parse.failed",
+            publish(ctx, pid, "file.parse.failed",
                     _failed_payload(file_id, e.category, str(e)))
         except Exception as e:  # noqa: BLE001 — 兜底：未预期异常
-            await _record_failure(app, repo, pid, file_id, "internal_error",
+            await _record_failure(ctx, repo, pid, file_id, "internal_error",
                                   str(e) or type(e).__name__)
 
 
-async def _record_failure(app, repo, pid, file_id, code, msg,
+async def _record_failure(ctx: AppContext, repo, pid, file_id, code, msg,
                           batch_id: str | None = None) -> None:
     """failed 落库（经 parse_state）+ SSE failed 事件（分类分发共用出口）。"""
     await asyncio.to_thread(record_failure, repo, file_id, code, msg, batch_id=batch_id)
-    publish(app, pid, "file.parse.failed", _failed_payload(file_id, code, msg))
+    publish(ctx, pid, "file.parse.failed", _failed_payload(file_id, code, msg))
 
 
-async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
+async def _poll_loop(ctx: AppContext, provider, batch_id, file_id, row) -> None:
     """轮询循环：间隔 3s 起 ×1.5 封顶 15s，超 max_poll_seconds 置 poll_timeout。"""
-    settings = app.state.settings
-    repo = FileRepo(app.state.db)
+    settings = ctx.settings
+    repo = FileRepo(ctx.db)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settings.max_poll_seconds
     interval = settings.poll_base_interval
@@ -162,59 +163,59 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
             chunks, images_rows = await asyncio.to_thread(
                 chunk_document, (parsed_dir / "full.md").read_text(encoding="utf-8"),
                 _load_middle(parsed_dir), parsed_dir)
-            await asyncio.to_thread(_clear_stored_artifacts, app.state.db, file_id)
-            await asyncio.to_thread(store_chunks_and_images, app.state.db,
+            await asyncio.to_thread(_clear_stored_artifacts, ctx.db, file_id)
+            await asyncio.to_thread(store_chunks_and_images, ctx.db,
                                     row["project_id"], file_id, chunks, images_rows)
             has_middle = (parsed_dir / "middle.json").is_file()
             await asyncio.to_thread(
                 set_terminal_complete, repo, file_id,
                 str(parsed_dir / "full.md"),
                 str(parsed_dir / "middle.json") if has_middle else None)
-            publish(app, row["project_id"], "file.parse.completed",
+            publish(ctx, row["project_id"], "file.parse.completed",
                     {"file_id": file_id, "chunk_count": len(chunks),
                      "image_count": len(images_rows), "degraded": not has_middle})
             return
         if result.state is ProviderState.FAILED:
             msg = result.error_message or "MinerU 解析失败"
             await asyncio.to_thread(record_failure, repo, file_id, "mineru_failed", msg)
-            publish(app, row["project_id"], "file.parse.failed",
+            publish(ctx, row["project_id"], "file.parse.failed",
                     _failed_payload(file_id, "mineru_failed", msg))
             return
         new_status = next_poll_status(current, result)
         if new_status and new_status != current:
             await asyncio.to_thread(mark_poll_status, repo, file_id, new_status)
             current = new_status
-            publish(app, row["project_id"], "file.parse.status",
+            publish(ctx, row["project_id"], "file.parse.status",
                     {"file_id": file_id, "parse_status": new_status,
                      "original_filename": row["original_filename"]})
         if result.progress is not None:              # §6.2 progress（MinerU running 时提供）
-            publish(app, row["project_id"], "file.parse.progress",
+            publish(ctx, row["project_id"], "file.parse.progress",
                     {"file_id": file_id,
                      "extracted_pages": result.progress.extracted_pages,
                      "total_pages": result.progress.total_pages})
         if loop.time() + interval >= deadline:       # 下一轮将越界 → 超时
             msg = f"轮询超过 {settings.max_poll_seconds}s 未到终态"
             await asyncio.to_thread(record_failure, repo, file_id, "poll_timeout", msg)
-            publish(app, row["project_id"], "file.parse.failed",
+            publish(ctx, row["project_id"], "file.parse.failed",
                     _failed_payload(file_id, "poll_timeout", msg))
             return
         await asyncio.sleep(interval)
         interval = min(interval * 1.5, 15.0)
 
 
-async def schedule_parse(app, file_id: str) -> None:
+async def schedule_parse(ctx: AppContext, file_id: str) -> None:
     """BackgroundTask 入口：响应发送后后台运行完整解析编排。
 
     直接 await（而非 create_task）：BackgroundTask 在响应体发送后执行，
     客户端已收到 202；create_task 在 TestClient 请求级 portal 下会随
     portal 关闭被取消，await 在两种运行方式下语义一致。
     """
-    await parse_file(app, file_id)
+    await parse_file(ctx, file_id)
 
 
 # ------------------------------------------------------------ 启动对账（§10.3）
 
-def reconcile_on_startup(app) -> list[asyncio.Task]:
+def reconcile_on_startup(ctx: AppContext) -> list[asyncio.Task]:
     """启动对账（§10.3 迁移表唯一裁决）：非终态文件分派——
 
     uploaded/submitted/parsing（必然已有 batch_id）→ 恢复轮询（存量 batch_id
@@ -224,35 +225,35 @@ def reconcile_on_startup(app) -> list[asyncio.Task]:
     须在事件循环内调用（lifespan）；返回创建的任务供测试 await。
     """
     tasks: list[asyncio.Task] = []
-    rows = FileRepo(app.state.db).list_all()
+    rows = FileRepo(ctx.db).list_all()
     for row in rows:
         if row["parse_status"] in RESUMABLE_STATUSES:
-            tasks.append(asyncio.create_task(resume_polling(app, row)))
+            tasks.append(asyncio.create_task(resume_polling(ctx, row)))
         elif row["parse_status"] == "pending":
-            tasks.append(asyncio.create_task(parse_file(app, row["id"])))
+            tasks.append(asyncio.create_task(parse_file(ctx, row["id"])))
     return tasks
 
 
-async def resume_polling(app, row) -> None:
+async def resume_polling(ctx: AppContext, row) -> None:
     """恢复轮询：拿锁后用存量 batch_id 续查（不 submit），失败兜底分类。"""
     file_id = row["id"]
-    repo = FileRepo(app.state.db)
-    async with get_project_lock(app, row["project_id"]):
+    repo = FileRepo(ctx.db)
+    async with get_project_lock(ctx, row["project_id"]):
         cur = await asyncio.to_thread(repo.get, file_id)
         if cur["parse_status"] not in RESUMABLE_STATUSES:
             return                                        # 对账竞争中已迁移/终态
-        settings = app.state.settings
+        settings = ctx.settings
         if not settings.mineru_api_token:
             msg = "MINERU_API_TOKEN 未配置：在 .env 配置后可重新解析"
-            await _record_failure(app, repo, row["project_id"], file_id,
+            await _record_failure(ctx, repo, row["project_id"], file_id,
                                   "parse_unavailable", msg)
             return
-        provider = app.state.parser_provider_factory()
+        provider = ctx.parser_provider_factory()
         try:
-            await _poll_loop(app, provider, cur["mineru_batch_id"], file_id, cur)
+            await _poll_loop(ctx, provider, cur["mineru_batch_id"], file_id, cur)
         except ProviderError as e:
-            await _record_failure(app, repo, row["project_id"], file_id,
+            await _record_failure(ctx, repo, row["project_id"], file_id,
                                   e.category, str(e))
         except Exception as e:  # noqa: BLE001 — 兜底：未预期异常
-            await _record_failure(app, repo, row["project_id"], file_id,
+            await _record_failure(ctx, repo, row["project_id"], file_id,
                                   "internal_error", str(e) or type(e).__name__)

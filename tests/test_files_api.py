@@ -18,10 +18,10 @@ def _add_pending_file(app, pid: str, name="需求书.pdf"):
     from solution_writer.db import new_id
 
     fid = new_id()
-    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / name)
+    dest = (app.state.ctx.settings.data_dir / "projects" / pid / "files" / fid / name)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(PDF_BYTES)
-    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+    FileRepo(app.state.ctx.db).create(file_id=fid, project_id=pid,
                                   category="project_material", original_filename=name,
                                   stored_path=str(dest), file_size=len(PDF_BYTES),
                                   mime_type="application/pdf")
@@ -144,7 +144,7 @@ def test_delete_file_pending_409(client, app):
 def test_delete_file_completed_204_removes_disk(client, app, tmp_path):
     pid = _create_project(client)
     fid = _upload(client, pid).json()["id"]
-    FileRepo(app.state.db).update(fid, parse_status="completed")
+    FileRepo(app.state.ctx.db).update(fid, parse_status="completed")
     resp = client.delete(f"/api/projects/{pid}/files/{fid}")
     assert resp.status_code == 204
     assert not (tmp_path / "data" / "projects" / pid / "files" / fid).exists()
@@ -164,7 +164,7 @@ def test_markdown_completed_200(client, app, tmp_path):
     md_path = tmp_path / "data" / "projects" / pid / "files" / fid / "parsed" / "full.md"
     md_path.parent.mkdir(parents=True)
     md_path.write_text("# 标题\n正文", encoding="utf-8")
-    FileRepo(app.state.db).update(fid, parse_status="completed", markdown_path=str(md_path))
+    FileRepo(app.state.ctx.db).update(fid, parse_status="completed", markdown_path=str(md_path))
     resp = client.get(f"/api/projects/{pid}/files/{fid}/markdown")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/markdown")
@@ -190,14 +190,14 @@ def test_reparse_failed_file_202_resets(make_app):
     client = TestClient(app)
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
     fid = _add_file(app, pid)
-    asyncio.run(parse_file(app, fid))
-    assert FileRepo(app.state.db).get(fid)["parse_status"] == "failed"
-    q = subscribe(app, pid)
+    asyncio.run(parse_file(app.state.ctx, fid))
+    assert FileRepo(app.state.ctx.db).get(fid)["parse_status"] == "failed"
+    q = subscribe(app.state.ctx, pid)
 
     fake._submit_error = None                              # 第二次解析可成功
     resp = client.post(f"/api/projects/{pid}/files/{fid}/reparse")
     assert resp.status_code == 202
-    row = FileRepo(app.state.db).get(fid)
+    row = FileRepo(app.state.ctx.db).get(fid)
     assert row["parse_status"] == "completed"              # background 重走全流程成功
     assert row["parse_error_code"] is None
     evt, payload = q.get_nowait()
@@ -211,10 +211,10 @@ def test_reparse_non_failed_409(client, app):
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "parse_not_failed"
     fid_done = _add_pending_file(app, pid, name="b.pdf")
-    FileRepo(app.state.db).update(fid_done, parse_status="completed")
+    FileRepo(app.state.ctx.db).update(fid_done, parse_status="completed")
     assert client.post(f"/api/projects/{pid}/files/{fid_done}/reparse").status_code == 409
     fid_up = _add_pending_file(app, pid, name="c.pdf")
-    FileRepo(app.state.db).update(fid_up, parse_status="uploaded")
+    FileRepo(app.state.ctx.db).update(fid_up, parse_status="uploaded")
     assert client.post(f"/api/projects/{pid}/files/{fid_up}/reparse").status_code == 409
 
 

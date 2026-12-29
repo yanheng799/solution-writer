@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from solution_writer.api.deps import get_db, get_settings
+from solution_writer.api.deps import get_ctx, get_db, get_settings
 from solution_writer.api.errors import ApiError
 from solution_writer.config import Settings
 from solution_writer.db import Database, new_id
@@ -19,6 +19,7 @@ from solution_writer.domain.models import ALLOWED_SUFFIXES, BUSY_STATUSES, CATEG
 from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.services.ingest import schedule_parse
+from solution_writer.services.parse_state import reset_for_reparse
 
 router = APIRouter()
 _LIST_FIELDS = (
@@ -114,7 +115,7 @@ def upload_file(
     }
     # 上传即触发解析（issue #5）：202 响应发出后由 BackgroundTask 调度后台协程
     return JSONResponse(status_code=202, content=body,
-                        background=BackgroundTask(schedule_parse, request.app, file_id))
+                        background=BackgroundTask(schedule_parse, get_ctx(request), file_id))
 
 
 @router.get("")
@@ -148,8 +149,6 @@ def reparse_file(
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
     if row["parse_status"] != "failed":
         raise ApiError(409, "parse_not_failed", "仅 failed 状态可重新解析")
-    from solution_writer.services.parse_state import reset_for_reparse
-
     reset_for_reparse(FileRepo(db), file_id)             # 迁移唯一权威（§10.3）
     fresh = FileRepo(db).get(file_id)
     body = {"id": fresh["id"], "project_id": fresh["project_id"],
@@ -158,7 +157,7 @@ def reparse_file(
             "mime_type": fresh["mime_type"], "markdown_path": fresh["markdown_path"],
             "created_at": fresh["created_at"], "updated_at": fresh["updated_at"]}
     return JSONResponse(status_code=202, content=body,
-                        background=BackgroundTask(schedule_parse, request.app, file_id))
+                        background=BackgroundTask(schedule_parse, get_ctx(request), file_id))
 
 
 @router.delete("/{file_id}", status_code=204)

@@ -21,15 +21,15 @@ def fx_app(make_app):
 
 
 def _add_file(app, pid, fid="f1", status="pending"):
-    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / "a.pdf")
+    dest = (app.state.ctx.settings.data_dir / "projects" / pid / "files" / fid / "a.pdf")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(b"%PDF")
-    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+    FileRepo(app.state.ctx.db).create(file_id=fid, project_id=pid,
                                   category="project_material", original_filename="a.pdf",
                                   stored_path=str(dest), file_size=4,
                                   mime_type="application/pdf")
     if status != "pending":
-        FileRepo(app.state.db).update(fid, parse_status=status)
+        FileRepo(app.state.ctx.db).update(fid, parse_status=status)
     return fid
 
 
@@ -90,7 +90,7 @@ async def _collect_frames(app, pid, stop_after=None, max_frames=50, timeout=10.0
 
 def test_connected_snapshot_and_ids(fx_app):
     async def scenario():
-        pid = ProjectRepo(fx_app.state.db).create("P")["id"]
+        pid = ProjectRepo(fx_app.state.ctx.db).create("P")["id"]
         _add_file(fx_app, pid, "f1", status="parsing")
         _add_file(fx_app, pid, "f2", status="completed")   # 终态不进快照
         frames = await _collect_frames(fx_app, pid, stop_after=1)
@@ -104,7 +104,7 @@ def test_heartbeat_and_project_removal_closes_stream(fx_app, monkeypatch):
     monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.05)
 
     async def scenario():
-        pid = ProjectRepo(fx_app.state.db).create("P")["id"]
+        pid = ProjectRepo(fx_app.state.ctx.db).create("P")["id"]
         frames = await _collect_frames(fx_app, pid, max_frames=6, timeout=3.0)
         kinds = [f[0] for f in frames]
         assert kinds[0] == "connected" and "heartbeat" in kinds
@@ -117,7 +117,7 @@ def test_project_removal_closes_stream(fx_app, monkeypatch):
     monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.05)
 
     async def scenario():
-        pid = ProjectRepo(fx_app.state.db).create("P")["id"]
+        pid = ProjectRepo(fx_app.state.ctx.db).create("P")["id"]
         # 单独驱动：先收 connected，再删项目，流应在下一个心跳点被服务端关闭
         scope = _make_scope(pid)
         got = {"frames": 0, "ended": False}
@@ -133,7 +133,7 @@ def test_project_removal_closes_stream(fx_app, monkeypatch):
 
         async def deleter():
             await asyncio.sleep(0.2)                        # 连接期后删除项目
-            ProjectRepo(fx_app.state.db).delete(pid)
+            ProjectRepo(fx_app.state.ctx.db).delete(pid)
 
         await asyncio.wait_for(
             asyncio.gather(fx_app(scope, receive, send), deleter()), timeout=5)
@@ -149,7 +149,7 @@ def test_queue_cleaned_after_server_close(fx_app, monkeypatch):
     monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.05)
 
     async def scenario():
-        pid = ProjectRepo(fx_app.state.db).create("P")["id"]
+        pid = ProjectRepo(fx_app.state.ctx.db).create("P")["id"]
         got = {"connected": False, "ended": False}
 
         async def receive():
@@ -165,21 +165,21 @@ def test_queue_cleaned_after_server_close(fx_app, monkeypatch):
 
         async def driver():
             await asyncio.sleep(0.15)                       # 连接建立后
-            ProjectRepo(fx_app.state.db).delete(pid)        # 中途删除项目
+            ProjectRepo(fx_app.state.ctx.db).delete(pid)        # 中途删除项目
 
         await asyncio.wait_for(
             asyncio.gather(fx_app(_make_scope(pid), receive, send), driver()), timeout=5)
         assert got["connected"] is True                     # 非空转：流确实建立过
         assert got["ended"] is True                         # 删除后由服务端关闭
         await asyncio.sleep(0.05)
-        assert fx_app.state.event_buses.get(pid) in (None, {})  # finally 同步清理
+        assert fx_app.state.ctx.event_buses.get(pid) in (None, {})  # finally 同步清理
     asyncio.run(scenario())
 
 
 def test_subscribe_race_snapshot_still_consistent(fx_app):
     # 审查重点 5：订阅后再查快照——快照与订阅之间无窗口丢失
     async def scenario():
-        pid = ProjectRepo(fx_app.state.db).create("P")["id"]
+        pid = ProjectRepo(fx_app.state.ctx.db).create("P")["id"]
         _add_file(fx_app, pid, "f1", status="pending")
         frames = await _collect_frames(fx_app, pid, stop_after=1)
         assert frames[0][1]["snapshot"] == [{"file_id": "f1", "parse_status": "pending"}]

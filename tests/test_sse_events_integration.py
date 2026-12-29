@@ -24,7 +24,7 @@ async def _drive(app, pid, fid, stop_after):
     """先建立订阅，再驱动解析（单事件循环并发：consume task + await parse_file）。"""
     consume = asyncio.create_task(_collect_frames(app, pid, stop_after=stop_after))
     await asyncio.sleep(0.05)                    # 订阅建立 + connected 帧
-    await parse_file(app, fid)
+    await parse_file(app.state.ctx, fid)
     await asyncio.wait_for(consume, timeout=5)
     return consume.result()
 
@@ -36,7 +36,7 @@ def test_full_sequence_connected_status_progress_completed(make_app):
     app = _setup(make_app, fake)
 
     async def scenario():
-        app.state.db.conn().execute(INSERT_PROJECT)
+        app.state.ctx.db.conn().execute(INSERT_PROJECT)
         fid = _add_file(app, "p-fix", "f1")
         return await _drive(app, "p-fix", fid, stop_after=6)
 
@@ -66,7 +66,7 @@ def test_failed_event_with_retryable(make_app):
     app = _setup(make_app, fake)
 
     async def scenario():
-        app.state.db.conn().execute(INSERT_PROJECT)
+        app.state.ctx.db.conn().execute(INSERT_PROJECT)
         fid = _add_file(app, "p-fix", "f1")
         return await _drive(app, "p-fix", fid, stop_after=2)
 
@@ -87,7 +87,7 @@ def test_failed_payload_single_line_json(make_app):
     app = _setup(make_app, fake)
 
     async def scenario():
-        app.state.db.conn().execute(INSERT_PROJECT)
+        app.state.ctx.db.conn().execute(INSERT_PROJECT)
         fid = _add_file(app, "p-fix", "f1")
         return await _drive(app, "p-fix", fid, stop_after=2)
 
@@ -103,7 +103,7 @@ def test_token_missing_fails_event(make_app):
     app = _setup(make_app, fake, mineru_api_token="")
 
     async def scenario():
-        app.state.db.conn().execute(INSERT_PROJECT)
+        app.state.ctx.db.conn().execute(INSERT_PROJECT)
         fid = _add_file(app, "p-fix", "f1")
         return await _drive(app, "p-fix", fid, stop_after=2)
 

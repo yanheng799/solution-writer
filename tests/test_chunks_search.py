@@ -18,7 +18,7 @@ DOCS = [  # (category, filename, chunks)
 
 @pytest.fixture()
 def seeded(app):
-    db = app.state.db
+    db = app.state.ctx.db
     pid = ProjectRepo(db).create("P")["id"]
     for cat, fname, chunks in DOCS:
         fid = FileRepo(db).create(file_id=f"fid-{fname}", project_id=pid, category=cat,
@@ -105,7 +105,7 @@ def test_no_hits_empty(seeded):
 
 def test_intersection_after_limit_no_recall_loss(app):
     # 审查修复 I1 回归：AND 命中块排在 MATCH 窗口外时仍须命中（交集在 LIMIT 后）
-    db = app.state.db
+    db = app.state.ctx.db
     pid = ProjectRepo(db).create("P")["id"]
     FileRepo(db).create(file_id="f-w", project_id=pid, category="project_material",
                         original_filename="w.md", stored_path="/x", file_size=1,

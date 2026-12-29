@@ -40,10 +40,10 @@ async def project_events(
 ) -> StreamingResponse:
     if ProjectRepo(db).get(project_id) is None:
         raise ApiError(404, "project_not_found", f"项目不存在: {project_id}")
-    app = request.app
+    ctx = request.app.state.ctx
 
     async def stream():
-        queue = subscribe(app, project_id)                  # 先订阅后查快照（裁决 2）
+        queue = subscribe(ctx, project_id)                  # 先订阅后查快照（裁决 2）
         seq = 0
         try:
             rows = await asyncio.to_thread(FileRepo(db).list_by_project, project_id)
@@ -62,6 +62,6 @@ async def project_events(
                     yield _frame("heartbeat", {}, seq)
                 seq += 1
         finally:
-            unsubscribe(app, project_id, queue)             # 断开即清理（审查重点 2）
+            unsubscribe(ctx, project_id, queue)             # 断开即清理（审查重点 2）
 
     return StreamingResponse(stream(), media_type="text/event-stream")
