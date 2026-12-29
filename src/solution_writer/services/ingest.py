@@ -50,11 +50,6 @@ _QUEUED_TRANSITIONS = {"uploading": "submitted", "pending": "submitted"}
 _SUBMIT_RETRIES = 3
 _SUBMIT_RETRY_FACTOR = 4.0
 
-#: SSE file.parse.failed 的 retryable 判定（§10.4 + §10.1：parse_unavailable 配置
-#: token 后 reparse 即可，语义可重试）
-RETRYABLE_PARSE_CODES = {"submit_failed", "incomplete", "poll_timeout", "internal_error",
-                    "parse_unavailable"}
-
 
 def _failed_payload(file_id: str, code: str, message: str) -> dict:
     """§6.2 file.parse.failed payload；retryable 按 §10.4 错误码判定。"""
