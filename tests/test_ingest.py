@@ -211,3 +211,25 @@ def test_upload_triggers_parse_end_to_end(make_app):
     parsed = app.state.settings.data_dir / "projects" / pid / "files" / fid / "parsed"
     assert (parsed / "full.md").is_file()
     assert (parsed / "images" / "a.jpg").is_file()
+
+
+def test_os_env_token_does_not_leak_into_make_app(make_app, monkeypatch):
+    """审查修复：OS 环境变量的 MINERU_API_TOKEN 不得泄入测试 app（防真实网络调用）。
+
+    make_app 显式默认 token=""（构造参数优先级高于 os.environ）；
+    provider 注入 FakeProvider 后断言编排层因 token 缺失拦截、未触达 Provider。
+    """
+    monkeypatch.setenv("MINERU_API_TOKEN", "os-leaked-token")
+    fake = FakeProvider()
+    app = make_app(provider_factory=lambda: fake)   # 不显式传 token——泄漏则触网
+    client = TestClient(app)
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    resp = client.post(f"/api/projects/{pid}/files",
+                       files={"file": ("a.pdf", PDF, "application/pdf")},
+                       data={"category": "project_material"})
+    fid = resp.json()["id"]
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed"
+    assert row["parse_error_code"] == "parse_unavailable"
+    assert fake.submit_calls == []                  # OS token 泄漏时此断言失败（真实触网）
