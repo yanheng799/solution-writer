@@ -40,9 +40,13 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
         files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
     )
     from solution_writer.api import search as search_api
+    from solution_writer.api import sse as sse_api
 
     app.include_router(
         search_api.router, prefix="/api/projects/{project_id}/search", tags=["search"]
+    )
+    app.include_router(
+        sse_api.router, prefix="/api/projects/{project_id}/events", tags=["sse"]
     )
 
     @app.get("/health")
