@@ -242,3 +242,52 @@ async def schedule_parse(app, file_id: str) -> None:
     portal 关闭被取消，await 在两种运行方式下语义一致。
     """
     await parse_file(app, file_id)
+
+
+# ------------------------------------------------------------ 启动对账（§10.3）
+
+_NON_TERMINAL = ("uploaded", "submitted", "parsing")
+
+
+def reconcile_on_startup(app) -> list[asyncio.Task]:
+    """启动对账（§10.3 迁移表唯一裁决）：非终态文件分派——
+
+    uploaded/submitted/parsing（必然已有 batch_id）→ 恢复轮询（存量 batch_id
+    续查，不动 MinerU 侧任务、不重复消耗额度）；pending（未确认 PUT）→ 重新
+    触发全流程（竞争项目锁，遗弃的 waiting-file batch 不耗额度）；终态跳过。
+    幂等：重复调用安全（resume/parse_file 入口的状态检查跳过已迁移文件）。
+    须在事件循环内调用（lifespan）；返回创建的任务供测试 await。
+    """
+    tasks: list[asyncio.Task] = []
+    rows = FileRepo(app.state.db).list_all()
+    for row in rows:
+        if row["parse_status"] in _NON_TERMINAL:
+            tasks.append(asyncio.create_task(resume_polling(app, row)))
+        elif row["parse_status"] == "pending":
+            tasks.append(asyncio.create_task(parse_file(app, row["id"])))
+    return tasks
+
+
+async def resume_polling(app, row) -> None:
+    """恢复轮询：拿锁后用存量 batch_id 续查（不 submit），失败兜底分类。"""
+    file_id = row["id"]
+    repo = FileRepo(app.state.db)
+    async with get_project_lock(app, row["project_id"]):
+        cur = await asyncio.to_thread(repo.get, file_id)
+        if cur["parse_status"] not in _NON_TERMINAL:
+            return                                        # 对账竞争中已迁移/终态
+        settings = app.state.settings
+        if not settings.mineru_api_token:
+            msg = "MINERU_API_TOKEN 未配置：在 .env 配置后可重新解析"
+            await _record_failure(app, repo, row["project_id"], file_id,
+                                  "parse_unavailable", msg)
+            return
+        provider = app.state.parser_provider_factory()
+        try:
+            await _poll_loop(app, provider, cur["mineru_batch_id"], file_id, cur)
+        except MinerUError as e:
+            await _record_failure(app, repo, row["project_id"], file_id,
+                                  e.category, str(e))
+        except Exception as e:  # noqa: BLE001 — 兜底：未预期异常
+            await _record_failure(app, repo, row["project_id"], file_id,
+                                  "internal_error", str(e) or type(e).__name__)

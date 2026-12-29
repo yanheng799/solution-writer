@@ -62,7 +62,9 @@ class FakeProvider:
     async def poll(self, provider_task_id):
         if self.poll_hook is not None:
             self.poll_snapshots.append(self.poll_hook())
-        queue = self._queues[provider_task_id]
+        # 未知 task_id 自动注册模板队列（恢复轮询场景：MinerU 侧任务已存在，
+        # 编排用存量 batch_id 续查——M1-6 启动对账）
+        queue = self._queues.setdefault(provider_task_id, list(self._poll_states))
         item = queue.pop(0) if queue else self._poll_states[-1]
         state, detail = item[0], item[1]
         progress = item[2] if len(item) > 2 else None   # 可选第三元素：ParseProgress
