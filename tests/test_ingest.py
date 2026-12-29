@@ -94,10 +94,13 @@ def test_project_lock_serializes_same_project(make_app):
 
     async def scenario():
         t_a = asyncio.create_task(parse_file(app, fid_a))
-        await asyncio.sleep(0.05)               # A 进入 submit，挂在 gate
+        # 确定性同步点：轮询直到 A 进入 submit（append 先于 gate.wait，挂起即证明已到）
+        while len(fake.submit_calls) < 1:
+            await asyncio.sleep(0.001)
         t_b = asyncio.create_task(parse_file(app, fid_b))
-        await asyncio.sleep(0.05)
-        assert len(fake.submit_calls) == 1       # B 仍在等锁，未 submit
+        # 充分时间窗：若锁失效，B 的 to_thread 往返（毫秒级）后必然 submit
+        await asyncio.sleep(0.2)
+        assert fake.submit_calls == ["a.pdf"]    # B 仍在等锁，未 submit
         gate.set()
         await asyncio.gather(t_a, t_b)
 
