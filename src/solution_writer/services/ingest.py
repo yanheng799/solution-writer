@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from solution_writer.db import utc_now
+from solution_writer.events import publish
 from solution_writer.parser.base import (
     ParseOptions,
     ParsePollResult,
@@ -66,21 +67,27 @@ def next_parse_status(current: str, result: ParsePollResult) -> str | None:
 
 
 async def parse_file(app, file_id: str) -> None:
-    """单文件解析编排：拿锁 → token 检查 → submit → 轮询 → 下载校验 → 终态落库。"""
+    """单文件解析编排：拿锁 → token 检查 → submit → 轮询 → 下载校验 → 终态落库。
+
+    SSE 埋点（§6.2）：publish 只在协程体内调用（asyncio.Queue 非线程安全）。
+    """
     settings = app.state.settings
     repo = FileRepo(app.state.db)
     row = await asyncio.to_thread(repo.get, file_id)
     async with get_project_lock(app, row["project_id"]):
         row = await asyncio.to_thread(repo.get, file_id)
+        pid = row["project_id"]
         if row["parse_status"] != "pending":
             return                                   # 幂等：completed/failed/在途均跳过
         if not settings.mineru_api_token:            # §10.1
+            msg = "MINERU_API_TOKEN 未配置：在 .env 配置后可重新解析"
             await asyncio.to_thread(repo.update, file_id,
                                     parse_status="failed",
                                     parse_error_code="parse_unavailable",
-                                    parse_error_message="MINERU_API_TOKEN 未配置："
-                                                        "在 .env 配置后可重新解析",
+                                    parse_error_message=msg,
                                     parse_finished_at=utc_now())
+            publish(app, pid, "file.parse.failed",
+                    _failed_payload(file_id, "parse_unavailable", msg))
             return
         await asyncio.to_thread(repo.update, file_id, parse_started_at=utc_now())
         provider = app.state.parser_provider_factory()
@@ -89,6 +96,9 @@ async def parse_file(app, file_id: str) -> None:
                                              row["original_filename"], _PARSE_OPTIONS)
             await asyncio.to_thread(repo.update, file_id, mineru_batch_id=batch_id,
                                     parse_status="uploaded")
+            publish(app, pid, "file.parse.status",
+                    {"file_id": file_id, "parse_status": "uploaded",
+                     "original_filename": row["original_filename"]})
             await _poll_loop(app, provider, batch_id, file_id, row)
         except Exception as e:  # noqa: BLE001 — M1-2 设计：任何异常兜底 failed(internal_error)
             fields = {"parse_status": "failed",
@@ -99,6 +109,15 @@ async def parse_file(app, file_id: str) -> None:
             if bid:
                 fields["mineru_batch_id"] = bid
             await asyncio.to_thread(repo.update, file_id, **fields)
+            publish(app, pid, "file.parse.failed",
+                    _failed_payload(file_id, "internal_error", fields["parse_error_message"]))
+
+
+def _failed_payload(file_id: str, code: str, message: str) -> dict:
+    """§6.2 file.parse.failed payload；retryable 恒 True（§10.4 所有 failed 可
+    reparse，按错误码细分属 M1-6）。"""
+    return {"file_id": file_id, "parse_error_code": code,
+            "parse_error_message": message, "retryable": True}
 
 
 async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
@@ -132,26 +151,41 @@ async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
                                     middle_json_path=str(parsed_dir / "middle.json")
                                     if has_middle else None,
                                     parse_finished_at=utc_now())
+            publish(app, row["project_id"], "file.parse.completed",
+                    {"file_id": file_id, "chunk_count": len(chunks),
+                     "image_count": len(images_rows), "degraded": not has_middle})
             return
         if result.state is ProviderState.FAILED:
+            msg = result.error_message or "MinerU 解析失败"
             await asyncio.to_thread(repo.update, file_id,
                                     parse_status="failed",
                                     parse_error_code="mineru_failed",
-                                    parse_error_message=result.error_message
-                                    or "MinerU 解析失败",
+                                    parse_error_message=msg,
                                     parse_finished_at=utc_now())
+            publish(app, row["project_id"], "file.parse.failed",
+                    _failed_payload(file_id, "mineru_failed", msg))
             return
         new_status = next_parse_status(current, result)
         if new_status and new_status != current:
             await asyncio.to_thread(repo.update, file_id, parse_status=new_status)
             current = new_status
+            publish(app, row["project_id"], "file.parse.status",
+                    {"file_id": file_id, "parse_status": new_status,
+                     "original_filename": row["original_filename"]})
+        if result.progress is not None:              # §6.2 progress（MinerU running 时提供）
+            publish(app, row["project_id"], "file.parse.progress",
+                    {"file_id": file_id,
+                     "extracted_pages": result.progress.extracted_pages,
+                     "total_pages": result.progress.total_pages})
         if loop.time() + interval >= deadline:       # 下一轮将越界 → 超时
+            msg = f"轮询超过 {settings.max_poll_seconds}s 未到终态"
             await asyncio.to_thread(repo.update, file_id,
                                     parse_status="failed",
                                     parse_error_code="poll_timeout",
-                                    parse_error_message=f"轮询超过 "
-                                                        f"{settings.max_poll_seconds}s 未到终态",
+                                    parse_error_message=msg,
                                     parse_finished_at=utc_now())
+            publish(app, row["project_id"], "file.parse.failed",
+                    _failed_payload(file_id, "poll_timeout", msg))
             return
         await asyncio.sleep(interval)
         interval = min(interval * 1.5, 15.0)
