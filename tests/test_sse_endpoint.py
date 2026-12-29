@@ -143,16 +143,34 @@ def test_project_removal_closes_stream(fx_app, monkeypatch):
 
 
 def test_queue_cleaned_after_server_close(fx_app, monkeypatch):
-    # 审查重点 2：订阅队列在流结束后被清理（正常关流路径同步执行 finally；
-    # 客户端断开路径经 GC finalizer 延迟清理——starlette StreamingResponse 架构限制，
-    # 泄漏有界：每断开一个 ≤64 条队列，put_nowait 满即丢不阻塞发布方）
+    # 审查重点 2：流真正建立（subscribe 已执行）→ 流中途删除项目 → 服务端关流
+    # → 生成器正常完成 → finally 同步清理。（客户端断开路径经 GC finalizer 延迟
+    # 清理——starlette 架构限制，泄漏有界：每断开一个 ≤64 条队列，满即丢不阻塞）
     monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.05)
 
     async def scenario():
         pid = ProjectRepo(fx_app.state.db).create("P")["id"]
-        ProjectRepo(fx_app.state.db).delete(pid)            # 先删项目：首个心跳点即关流
-        frames = await _collect_frames(fx_app, pid, max_frames=5, timeout=3.0)
-        _ = frames                                          # connected 一帧后流被服务端关闭
+        got = {"connected": False, "ended": False}
+
+        async def receive():
+            await asyncio.Event().wait()
+
+        async def send(msg):
+            if msg["type"] == "http.response.body":
+                text = msg.get("body", b"").decode("utf-8")
+                if "event: connected" in text:
+                    got["connected"] = True                 # 流真正建立（subscribe 已执行）
+                if not msg.get("more_body", False):
+                    got["ended"] = True                     # 服务端关流标记
+
+        async def driver():
+            await asyncio.sleep(0.15)                       # 连接建立后
+            ProjectRepo(fx_app.state.db).delete(pid)        # 中途删除项目
+
+        await asyncio.wait_for(
+            asyncio.gather(fx_app(_make_scope(pid), receive, send), driver()), timeout=5)
+        assert got["connected"] is True                     # 非空转：流确实建立过
+        assert got["ended"] is True                         # 删除后由服务端关闭
         await asyncio.sleep(0.05)
         assert fx_app.state.event_buses.get(pid) in (None, {})  # finally 同步清理
     asyncio.run(scenario())
