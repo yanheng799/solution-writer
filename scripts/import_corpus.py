@@ -109,7 +109,7 @@ def main() -> int:
                 print(f"失败: {name} — 轮询查询异常: {e}")
                 failed += 1
                 status = None
-                break
+                break                                     # 终止该文件轮询（status None 标记）
             status = detail.get("parse_status", "pending")
             if status in ("completed", "failed"):
                 err = detail.get("parse_error_code")
@@ -119,6 +119,8 @@ def main() -> int:
             print(f"失败: {name} — 轮询超时（>{args.poll_timeout:.0f}s，最后状态 {status}）")
             failed += 1
             continue
+        if status is None:
+            continue                                      # 异常路径已计数（防双重计数）
         if status == "completed":
             print(f"成功: {name} → {fid} (completed)")
             ok += 1

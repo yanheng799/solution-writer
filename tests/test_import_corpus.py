@@ -77,3 +77,98 @@ def test_import_api_error_reported_nonzero(tmp_path):
     )
     assert r.returncode != 0
     assert "失败" in r.stdout or "失败" in r.stderr
+
+
+def test_import_poll_timeout_reports_once_and_continues(tmp_path):
+    # 审查修复 Important-1/4：轮询超时 → 单条失败行（不双重计数）、其余文件继续处理
+    from solution_writer.config import Settings
+    from solution_writer.main import create_app
+    from solution_writer.parser.base import ProviderState
+    from tests.fakes import FakeProvider
+
+    # poll 永不终态 → 强制超时分支
+    fake = FakeProvider(poll_states=[(ProviderState.QUEUED, "uploading")])
+    settings = Settings(data_dir=tmp_path / "data", _env_file=None,
+                        mineru_api_token="tok", poll_base_interval=0.01)
+    app = create_app(settings, parser_provider_factory=lambda: fake)
+
+    import uvicorn
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not server.started:
+        time.sleep(0.05)
+    port = server.servers[0].sockets[0].getsockname()[1]
+
+    d = tmp_path / "corpus2"
+    d.mkdir()
+    (d / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    (d / "b.pdf").write_bytes(b"%PDF-1.4 b")
+    try:
+        r = subprocess.run(
+            [sys.executable, "-I", "scripts/import_corpus.py",
+             "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
+             "--category", "project_material", "--poll-timeout", "0.2",
+             "--poll-interval", "0.05", str(d)],
+            check=False, capture_output=True, text=True, timeout=60,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+    assert r.returncode != 0
+    assert r.stdout.count("轮询超时") == 2                        # 两文件各一条（唯一失败行）
+    assert "汇总：成功 0 / 失败 2 / 跳过 0" in r.stdout          # 双重计数会是 4
+
+
+def test_import_poll_exception_single_report(tmp_path):
+    # 审查修复 Important-1：轮询异常路径单条失败行（break 曾落入后续 if 双重计数）
+    from solution_writer.config import Settings
+    from solution_writer.main import create_app
+    from solution_writer.parser.base import ProviderState
+    from tests.fakes import FakeProvider
+
+    # poll 永不终态：脚本在轮询循环中遭遇服务关停（异常路径）
+    fake = FakeProvider(poll_states=[(ProviderState.QUEUED, "uploading")])
+    settings = Settings(data_dir=tmp_path / "data", _env_file=None,
+                        mineru_api_token="tok", poll_base_interval=0.05)
+    app = create_app(settings, parser_provider_factory=lambda: fake)
+
+    import uvicorn
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not server.started:
+        time.sleep(0.05)
+    port = server.servers[0].sockets[0].getsockname()[1]
+
+    d = tmp_path / "corpus3"
+    d.mkdir()
+    (d / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    try:
+        # 上传后关停服务 → 轮询 get 连接失败 → 异常路径
+        shut = threading.Timer(3.0, lambda: setattr(server, "should_exit", True))
+        shut.daemon = True
+        shut.start()
+        r = subprocess.run(
+            [sys.executable, "-I", "scripts/import_corpus.py",
+             "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
+             "--category", "project_material", "--poll-timeout", "5",
+             "--poll-interval", "0.05", str(d)],
+            check=False, capture_output=True, text=True, timeout=60,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        shut.cancel()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+    assert r.returncode != 0
+    assert r.stdout.count("轮询查询异常") == 1                 # 单条（旧代码后跟「解析失败」双条）
+    assert r.stdout.count("解析失败") == 0                     # 不再误标
+    assert "汇总：成功 0 / 失败 1 / 跳过 0" in r.stdout
