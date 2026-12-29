@@ -30,15 +30,54 @@ class MinerUError(Exception):
     """MinerU API 错误（code≠0 / HTTP 异常 / PUT 失败）。
 
     属性：code（业务码或 HTTP 状态码）、trace_id、batch_id——申请链接成功后
-    失败的场景携带，编排层置 failed 时落库（issue #5「申请链接成功即落库」）。
+    失败的场景携带，编排层置 failed 时落库（issue #5「申请链接成功即落库」）；
+    category 为 §10.4 错误码（编排层直接用作 parse_error_code）；retryable=True
+    的 submit_failed 由编排层重试（§10.4 场景①：1s/4s/16s 退避 3 次）。
     """
 
     def __init__(self, message: str, *, code: int | str | None = None,
-                 trace_id: str | None = None, batch_id: str | None = None) -> None:
+                 trace_id: str | None = None, batch_id: str | None = None,
+                 category: str = "internal_error", retryable: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.trace_id = trace_id
         self.batch_id = batch_id
+        self.category = category
+        self.retryable = retryable
+
+
+# ------------------------------------------------------------ 错误分类（§10.4）
+
+#: 已核实的官方业务码（官方文档示例；完整码表官方未公开，实现期复核）
+CODE_CATEGORY_MAP = {40100: "auth_failed"}
+
+#: msg 关键词兜底（真实码表复核前的务实分类；顺序敏感——先具体后宽泛）
+_KEYWORD_CATEGORIES = (("quota", "额度", "quota_exceeded"),
+                       ("too large", "大小超限", "file_too_large"),
+                       ("page", "页数", "page_limit_exceeded"),
+                       ("token", "auth", "鉴权", "auth_failed"))
+
+__all__ = ["CODE_CATEGORY_MAP", "MinerUError", "MinerUProvider",
+           "ParseValidationError", "classify_message", "extract_parsed_zip"]
+
+
+def classify_message(msg: str) -> str | None:
+    """msg 关键词 → §10.4 错误码；无匹配返回 None。"""
+    lowered = (msg or "").lower()
+    for *keywords, category in _KEYWORD_CATEGORIES:
+        if any(k.lower() in lowered for k in keywords):
+            return category
+    return None
+
+
+def _classify_business_code(code: int | str | None, msg: str | None) -> tuple[str, bool]:
+    """业务 code≠0 → (错误码, retryable)。未知码按 param_error（实现缺陷倾向）。"""
+    if code in CODE_CATEGORY_MAP:
+        return CODE_CATEGORY_MAP[code], False
+    by_msg = classify_message(msg or "")
+    if by_msg:
+        return by_msg, False
+    return "param_error", False
 
 
 # ---------------------------------------------------------------- zip 校验（任务 2）
@@ -135,18 +174,28 @@ class MinerUProvider:
         return {"Authorization": f"Bearer {self._settings.mineru_api_token}"}
 
     def _unwrap(self, resp: httpx.Response, *, batch_id: str | None = None) -> dict:
-        """业务包裹解包：code≠0 即错误（§10.2）；返回 data。"""
+        """业务包裹解包：code≠0 即错误（§10.2）；按 §10.4 分类。"""
+        category, retryable = "param_error", False
+        status = resp.status_code
+        if status in (401, 403):
+            category, retryable = "auth_failed", False
+        elif status == 429 or status >= 500:
+            category, retryable = "submit_failed", True     # 网络类 → 编排层退避重试
         try:
             resp.raise_for_status()
             body = resp.json()
         except httpx.HTTPError as e:
-            raise MinerUError(f"HTTP {resp.status_code}: {e}", batch_id=batch_id) from None
+            raise MinerUError(f"HTTP {status}: {e}", batch_id=batch_id,
+                              category=category, retryable=retryable) from None
         except ValueError:
-            raise MinerUError("响应不是有效 JSON", batch_id=batch_id) from None
+            raise MinerUError("响应不是有效 JSON", batch_id=batch_id,
+                              category=category, retryable=retryable) from None
         if body.get("code") != 0:
+            code_cat, code_retry = _classify_business_code(body.get("code"),
+                                                           str(body.get("msg") or ""))
             raise MinerUError(str(body.get("msg") or "MinerU 返回错误"),
                               code=body.get("code"), trace_id=body.get("trace_id"),
-                              batch_id=batch_id)
+                              batch_id=batch_id, category=code_cat, retryable=code_retry)
         return body.get("data") or {}
 
     async def submit(self, file_path: Path, filename: str, options: ParseOptions) -> str:
