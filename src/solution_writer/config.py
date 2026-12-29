@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 200 * 1024 * 1024  # MinerU 硬限 200MB（§10.2）
     mineru_base_url: str = "https://mineru.net/api/v4"
     max_poll_seconds: int = 1800
+    poll_base_interval: float = 3.0  # 轮询起始间隔秒，×1.5 封顶 15s（§10.3）
     fts_tokenizer: str = "trigram"
     mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")
     dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")

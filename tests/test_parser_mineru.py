@@ -11,7 +11,10 @@ import pytest
 from solution_writer.config import Settings
 from solution_writer.parser.base import ParseOptions, ProviderState
 from solution_writer.parser.mineru import (
-    MinerUError, MinerUProvider, ParseValidationError, extract_parsed_zip,
+    MinerUError,
+    MinerUProvider,
+    ParseValidationError,
+    extract_parsed_zip,
 )
 from tests.fakes import make_parsed_zip
 

@@ -1,0 +1,180 @@
+"""ingest 编排测试（FakeProvider 注入，docs/m1-design.md §10.1/§10.3/§10.5）。"""
+import asyncio
+import time
+
+from fastapi.testclient import TestClient
+
+from solution_writer.parser.base import ProviderState
+from solution_writer.parser.mineru import MinerUError, ParseValidationError
+from solution_writer.repositories.files import FileRepo
+from solution_writer.services.ingest import parse_file
+from tests.fakes import FakeProvider
+
+PDF = b"%PDF-1.4 fake"
+
+
+def _setup(make_app, fake, **app_kw):
+    app_kw.setdefault("mineru_api_token", "tok")   # 测试环境无 .env，默认视为已配置
+    app_kw.setdefault("poll_base_interval", 0.01)  # 提速：默认 3s 轮询在测试中过慢
+    app = make_app(provider_factory=lambda: fake, **app_kw)
+    client = TestClient(app)
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    resp = client.post(f"/api/projects/{pid}/files",
+                       files={"file": ("a.pdf", PDF, "application/pdf")},
+                       data={"category": "project_material"})
+    return app, resp.json()["id"]
+
+
+def _wait_terminal(app, fid, timeout=5.0) -> str:
+    repo = FileRepo(app.state.db)
+    deadline = time.monotonic() + timeout
+    status = None
+    while time.monotonic() < deadline:
+        status = repo.get(fid)["parse_status"]
+        if status in ("completed", "failed"):
+            return status
+        time.sleep(0.01)
+    raise AssertionError(f"超时未到终态: {status}")
+
+
+def test_happy_path_state_sequence_and_artifacts(make_app, tmp_path):
+    fake = FakeProvider()
+    app, fid = _setup(make_app, fake)
+    fake.poll_hook = lambda: FileRepo(app.state.db).get(fid)["parse_status"]
+
+    asyncio.run(parse_file(app, fid))
+
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "completed"
+    # 状态迁移序列：快照 N = poll N-1 迁移后的状态（首快照 submit 落库的 uploaded；
+    # waiting-file 不迁移故 index 1 仍为 uploaded；uploading→submitted、running→parsing）
+    assert fake.poll_snapshots == ["uploaded", "uploaded", "submitted", "parsing"]
+    assert row["mineru_batch_id"].startswith("fake-")
+    assert row["markdown_path"] is not None
+    assert row["parse_error_code"] is None and row["parse_started_at"] and row["parse_finished_at"]
+    parsed = tmp_path / "data" / "projects" / row["project_id"] / "files" / fid / "parsed"
+    assert (parsed / "full.md").is_file()
+    assert (parsed / "images" / "a.jpg").is_file()
+    # degraded 不发生：middle.json 存在
+    assert row["middle_json_path"] is not None
+
+
+def test_degraded_when_middle_json_missing(make_app):
+    from tests.fakes import make_parsed_zip
+    fake = FakeProvider(zip_bytes=make_parsed_zip(middle=False))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "completed"
+    assert row["middle_json_path"] is None
+
+
+def test_token_missing_fails_parse_unavailable(make_app):
+    fake = FakeProvider()
+    app, fid = _setup(make_app, fake, mineru_api_token="")   # 显式覆盖默认 "tok"
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed"
+    assert row["parse_error_code"] == "parse_unavailable"
+    assert "MINERU_API_TOKEN" in row["parse_error_message"]
+    assert fake.submit_calls == []                            # 未触达 Provider
+
+
+def test_project_lock_serializes_same_project(make_app):
+    fake = FakeProvider()
+    gate = asyncio.Event()
+    fake._submit_gate = gate
+    app, fid_a = _setup(make_app, fake)
+    pid = FileRepo(app.state.db).get(fid_a)["project_id"]
+    # 同项目第二文件
+    resp = TestClient(app).post(f"/api/projects/{pid}/files",
+                                files={"file": ("b.pdf", PDF, "application/pdf")},
+                                data={"category": "project_material"})
+    fid_b = resp.json()["id"]
+
+    async def scenario():
+        t_a = asyncio.create_task(parse_file(app, fid_a))
+        await asyncio.sleep(0.05)               # A 进入 submit，挂在 gate
+        t_b = asyncio.create_task(parse_file(app, fid_b))
+        await asyncio.sleep(0.05)
+        assert len(fake.submit_calls) == 1       # B 仍在等锁，未 submit
+        gate.set()
+        await asyncio.gather(t_a, t_b)
+
+    asyncio.run(scenario())
+    assert FileRepo(app.state.db).get(fid_a)["parse_status"] == "completed"
+    assert FileRepo(app.state.db).get(fid_b)["parse_status"] == "completed"
+
+
+def test_cross_project_parallel(make_app):
+    fake = FakeProvider()
+    app, fid_a = _setup(make_app, fake)
+    pid_b = TestClient(app).post("/api/projects", json={"name": "Q"}).json()["id"]
+    fid_b = TestClient(app).post(f"/api/projects/{pid_b}/files",
+                                 files={"file": ("b.pdf", PDF, "application/pdf")},
+                                 data={"category": "project_material"}).json()["id"]
+
+    async def scenario():
+        t1 = asyncio.create_task(parse_file(app, fid_a))
+        t2 = asyncio.create_task(parse_file(app, fid_b))
+        await asyncio.gather(t1, t2)
+
+    asyncio.run(scenario())
+    # 两个文件都被 submit（跨项目无互斥；同项目互斥由上一测试钉住）
+    assert len(fake.submit_calls) == 2
+
+
+def test_poll_timeout_fails_poll_timeout(make_app):
+    fake = FakeProvider(poll_states=[(ProviderState.QUEUED, "uploading")])  # 永不终态
+    app, fid = _setup(make_app, fake, max_poll_seconds=0, poll_base_interval=0.01)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "poll_timeout"
+
+
+def test_provider_failed_state_fails_mineru_failed(make_app):
+    fake = FakeProvider(poll_states=[(ProviderState.FAILED, "OCR 异常")])
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "mineru_failed"
+    assert row["parse_error_message"] == "OCR 异常"
+
+
+def test_download_validation_failure_fails_internal_error(make_app):
+    fake = FakeProvider(download_error=ParseValidationError("full.md 可见字符不足"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "internal_error"
+
+
+def test_done_without_zip_url_fails_internal_error(make_app):
+    # 审查重点 5：Provider 契约破坏防御
+    fake = FakeProvider(poll_states=[(ProviderState.DONE, "done")])
+
+    async def broken_download(zip_url, dest_dir):
+        fake.download_calls.append(zip_url)   # 不落盘 full.md
+
+    fake.download = broken_download
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "internal_error"
+
+
+def test_submit_put_failure_persists_batch_id(make_app):
+    fake = FakeProvider(submit_error=MinerUError("PUT 失败", batch_id="fake-b-9"))
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))
+    row = FileRepo(app.state.db).get(fid)
+    assert row["parse_status"] == "failed" and row["parse_error_code"] == "internal_error"
+    assert row["mineru_batch_id"] == "fake-b-9"    # 裁决 2：申请成功即落库
+
+
+def test_double_parse_is_noop(make_app):
+    fake = FakeProvider()
+    app, fid = _setup(make_app, fake)
+    asyncio.run(parse_file(app, fid))   # 第一次 completed
+    asyncio.run(parse_file(app, fid))   # 第二次：非 pending 直接返回
+    assert len(fake.submit_calls) == 1

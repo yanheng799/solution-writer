@@ -13,7 +13,10 @@ import httpx
 
 from solution_writer.config import Settings
 from solution_writer.parser.base import (
-    ParseOptions, ParsePollResult, ParseProgress, ProviderState,
+    ParseOptions,
+    ParsePollResult,
+    ParseProgress,
+    ProviderState,
 )
 
 __all__ = ["MinerUError", "MinerUProvider", "ParseValidationError", "extract_parsed_zip"]
@@ -190,13 +193,13 @@ class MinerUProvider:
         dest_dir.mkdir(parents=True, exist_ok=True)
         tmp = dest_dir / "result.zip.tmp"
         try:
-            async with self._client_or_new(_TIMEOUT_DOWNLOAD) as client:
-                async with client.stream("GET", zip_url) as resp:
-                    if resp.status_code // 100 != 2:
-                        raise MinerUError(f"结果包下载失败: HTTP {resp.status_code}")
-                    with tmp.open("wb") as out:
-                        async for chunk in resp.aiter_bytes():
-                            out.write(chunk)
+            async with self._client_or_new(_TIMEOUT_DOWNLOAD) as client, \
+                    client.stream("GET", zip_url) as resp:
+                if resp.status_code // 100 != 2:
+                    raise MinerUError(f"结果包下载失败: HTTP {resp.status_code}")
+                with tmp.open("wb") as out:
+                    async for chunk in resp.aiter_bytes():
+                        out.write(chunk)
             extract_parsed_zip(tmp, dest_dir)
         finally:
             tmp.unlink(missing_ok=True)

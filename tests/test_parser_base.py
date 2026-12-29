@@ -1,6 +1,9 @@
 """ParserProvider 抽象测试（docs/m1-design.md §10.6）。"""
 from solution_writer.parser.base import (
-    ParseOptions, ParsePollResult, ParseProgress, ParserProvider, ProviderState,
+    ParsePollResult,
+    ParseProgress,
+    ParserProvider,
+    ProviderState,
 )
 
 

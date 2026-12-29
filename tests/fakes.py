@@ -48,9 +48,10 @@ class FakeProvider:
         self.poll_hook = None                      # 实例可覆盖（快照本地状态用）
 
     async def submit(self, file_path, filename, options):
+        # 先记录再等 gate：锁测试需要观察"A 已进入 submit（挂 gate 中），B 未进入"
+        self.submit_calls.append(filename)
         if self._submit_gate is not None:
             await self._submit_gate.wait()
-        self.submit_calls.append(filename)
         self._seq += 1
         task_id = f"fake-{self._seq}"
         if self._submit_error is not None:

@@ -1,0 +1,143 @@
+"""解析编排：上传 → Provider → 轮询 → 下载校验 → 落库（docs/m1-design.md §10）。
+
+- 项目级 asyncio.Lock 互斥（D26）：同一项目同时最多一个文件在解析，其余等锁。
+- 状态迁移唯一权威：§10.3 迁移表；uploaded = PUT 完成（submit 返回后即置）。
+- DB 操作经 asyncio.to_thread 走 FileRepo（§7.3，threading.local 连接）。
+- M1-2 最小失败处理（issue #5）：Python 异常 → internal_error；FAILED state →
+  mineru_failed；轮询超时 → poll_timeout；token 缺失 → parse_unavailable。
+  完整错误分类与网络重试在 M1-6。
+"""
+
+import asyncio
+from pathlib import Path
+
+from solution_writer.db import utc_now
+from solution_writer.parser.base import (
+    ParseOptions,
+    ParsePollResult,
+    ProviderState,
+)
+from solution_writer.parser.mineru import MinerUError
+from solution_writer.repositories.files import FileRepo
+
+#: §10.1 默认解析参数（is_ocr 交由 MinerU 自动识别，不传）
+_PARSE_OPTIONS: ParseOptions = {"model_version": "vlm", "language": "ch",
+                                "enable_formula": True, "enable_table": True}
+
+#: ProviderState.QUEUED 时按 MinerU 原始 state 的本地迁移（§10.3 映射行）
+_QUEUED_TRANSITIONS = {"uploading": "submitted", "pending": "submitted"}
+
+
+def get_project_lock(app, project_id: str) -> asyncio.Lock:
+    """按项目取锁；事件循环单线程内 get-or-create，dict 写无竞争。"""
+    lock = app.state.project_locks.get(project_id)
+    if lock is None:
+        lock = app.state.project_locks[project_id] = asyncio.Lock()
+    return lock
+
+
+def next_parse_status(current: str, result: ParsePollResult) -> str | None:
+    """迁移表纯函数：返回应迁入的状态，None = 不迁移（§10.3）。
+
+    - RUNNING → parsing（已 parsing 则 None）
+    - QUEUED + uploading/pending → submitted（仅从 uploaded）
+    - QUEUED + waiting-file → None（本地已 uploaded，幂等确认）
+    """
+    if result.state is ProviderState.RUNNING:
+        return "parsing" if current != "parsing" else None
+    if result.state is ProviderState.QUEUED and result.detail_state in _QUEUED_TRANSITIONS:
+        return "submitted" if current == "uploaded" else None
+    return None
+
+
+async def parse_file(app, file_id: str) -> None:
+    """单文件解析编排：拿锁 → token 检查 → submit → 轮询 → 下载校验 → 终态落库。"""
+    settings = app.state.settings
+    repo = FileRepo(app.state.db)
+    row = await asyncio.to_thread(repo.get, file_id)
+    async with get_project_lock(app, row["project_id"]):
+        row = await asyncio.to_thread(repo.get, file_id)
+        if row["parse_status"] != "pending":
+            return                                   # 幂等：completed/failed/在途均跳过
+        if not settings.mineru_api_token:            # §10.1
+            await asyncio.to_thread(repo.update, file_id,
+                                    parse_status="failed",
+                                    parse_error_code="parse_unavailable",
+                                    parse_error_message="MINERU_API_TOKEN 未配置："
+                                                        "在 .env 配置后可重新解析",
+                                    parse_finished_at=utc_now())
+            return
+        await asyncio.to_thread(repo.update, file_id, parse_started_at=utc_now())
+        provider = app.state.parser_provider_factory()
+        try:
+            batch_id = await provider.submit(Path(row["stored_path"]),
+                                             row["original_filename"], _PARSE_OPTIONS)
+            await asyncio.to_thread(repo.update, file_id, mineru_batch_id=batch_id,
+                                    parse_status="uploaded")
+            await _poll_loop(app, provider, batch_id, file_id, row)
+        except Exception as e:  # noqa: BLE001 — M1-2 设计：任何异常兜底 failed(internal_error)
+            fields = {"parse_status": "failed",
+                      "parse_error_code": "internal_error",
+                      "parse_error_message": str(e) or type(e).__name__,
+                      "parse_finished_at": utc_now()}
+            bid = getattr(e, "batch_id", None)       # PUT 失败场景：申请已成功，落库
+            if bid:
+                fields["mineru_batch_id"] = bid
+            await asyncio.to_thread(repo.update, file_id, **fields)
+
+
+async def _poll_loop(app, provider, batch_id, file_id, row) -> None:
+    """轮询循环：间隔 3s 起 ×1.5 封顶 15s，超 max_poll_seconds 置 poll_timeout。"""
+    settings = app.state.settings
+    repo = FileRepo(app.state.db)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.max_poll_seconds
+    interval = settings.poll_base_interval
+    current = "uploaded"
+    while True:
+        result = await provider.poll(batch_id)
+        if result.state is ProviderState.DONE:
+            if not result.zip_url:                   # Provider 契约破坏防御
+                raise MinerUError("DONE 但缺少 zip_url", batch_id=batch_id)
+            await asyncio.to_thread(repo.update, file_id, full_zip_url=result.zip_url)
+            parsed_dir = Path(row["stored_path"]).parent / "parsed"
+            await provider.download(result.zip_url, parsed_dir)   # 内部 R1/R2 校验
+            if not (parsed_dir / "full.md").is_file():            # 防契约破坏/落盘失败
+                raise MinerUError("解包后 full.md 缺失", batch_id=batch_id)
+            has_middle = (parsed_dir / "middle.json").is_file()
+            await asyncio.to_thread(repo.update, file_id,
+                                    parse_status="completed",
+                                    markdown_path=str(parsed_dir / "full.md"),
+                                    middle_json_path=str(parsed_dir / "middle.json")
+                                    if has_middle else None,
+                                    parse_finished_at=utc_now())
+            return
+        if result.state is ProviderState.FAILED:
+            await asyncio.to_thread(repo.update, file_id,
+                                    parse_status="failed",
+                                    parse_error_code="mineru_failed",
+                                    parse_error_message=result.error_message
+                                    or "MinerU 解析失败",
+                                    parse_finished_at=utc_now())
+            return
+        new_status = next_parse_status(current, result)
+        if new_status and new_status != current:
+            await asyncio.to_thread(repo.update, file_id, parse_status=new_status)
+            current = new_status
+        if loop.time() + interval >= deadline:       # 下一轮将越界 → 超时
+            await asyncio.to_thread(repo.update, file_id,
+                                    parse_status="failed",
+                                    parse_error_code="poll_timeout",
+                                    parse_error_message=f"轮询超过 "
+                                                        f"{settings.max_poll_seconds}s 未到终态",
+                                    parse_finished_at=utc_now())
+            return
+        await asyncio.sleep(interval)
+        interval = min(interval * 1.5, 15.0)
+
+
+async def schedule_parse(app, file_id: str) -> None:
+    """BackgroundTask 入口：create_task 并登记强引用（防 GC），完成时清除。"""
+    task = asyncio.create_task(parse_file(app, file_id))
+    app.state.parse_tasks.add(task)
+    task.add_done_callback(app.state.parse_tasks.discard)

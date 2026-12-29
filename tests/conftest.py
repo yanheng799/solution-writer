@@ -9,9 +9,9 @@ from solution_writer.main import create_app
 
 @pytest.fixture()
 def make_app(tmp_path):
-    def _make(**overrides) -> object:
+    def _make(*, provider_factory=None, **overrides) -> object:
         settings = Settings(data_dir=tmp_path / "data", _env_file=None, **overrides)
-        return create_app(settings)
+        return create_app(settings, parser_provider_factory=provider_factory)
 
     return _make
 
