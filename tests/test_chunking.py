@@ -106,7 +106,7 @@ def test_rule4_images_registered_and_owned(tmp_path):
 
 def test_rule4_unreferenced_image_chunk_id_none(tmp_path):
     d = tmp_path / "images"; d.mkdir(); (d / "orphan.jpg").write_bytes(b"x")
-    chunks, images = chunk_document("# 标题\n\n正文段落，内容充分一些以成块。", images_dir=tmp_path)
+    _, images = chunk_document("# 标题\n\n正文段落，内容充分一些以成块。", images_dir=tmp_path)
     assert images[0]["zip_entry_name"] == "images/orphan.jpg"
     assert images[0]["chunk_index"] is None
 
