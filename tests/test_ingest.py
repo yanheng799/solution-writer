@@ -297,6 +297,7 @@ def test_submit_retry_exhausted_fails_submit_failed(make_app):
 def test_retry_timing_matches_backoff(make_app):
     # 验收 4：退避时序 1×/4×/16× base（注入 base=0.01 → 0.01/0.04/0.16，±50% 容差）
     import time
+
     from solution_writer.parser.mineru import MinerUError
     fake = FakeProvider(submit_error=MinerUError("网络超时", category="submit_failed",
                                                  retryable=True))
@@ -360,8 +361,8 @@ def test_zip_missing_full_md_fails_incomplete(make_app):
 
 def test_download_error_event_retryable(make_app):
     # incomplete 的 SSE failed 事件 retryable=True（§10.4 场景③ retryable）
-    from solution_writer.parser.mineru import ParseValidationError
     from solution_writer.events import subscribe
+    from solution_writer.parser.mineru import ParseValidationError
     fake = FakeProvider(download_error=ParseValidationError("结果包缺少 full.md"))
     app, fid = _setup(make_app, fake)
     pid = FileRepo(app.state.db).get(fid)["project_id"]
