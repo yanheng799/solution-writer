@@ -5,9 +5,11 @@ description = "技术方案写作智能体 — AgentScope 驱动的分阶段人�
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "agentscope~=2.0.13",
+    "agentscope[tools]~=2.0.13",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
+    "pydantic-settings>=2.0",
+    "python-multipart>=0.0.9",
 ]
 
 [project.scripts]
