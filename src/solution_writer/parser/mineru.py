@@ -211,9 +211,23 @@ class MinerUProvider:
             batch_id = data["batch_id"]
             upload_url = data["file_urls"][0]
 
-            put = await client.put(upload_url, content=file_path.read_bytes())
+            # PUT 是 §10.4 场景① 的一部分（申请链接/PUT/提交后立即 failed）：
+            # 网络异常与 429/5xx 可重试（编排层退避）；401/403 鉴权；其余 4xx 参数
+            try:
+                put = await client.put(upload_url, content=file_path.read_bytes())
+            except httpx.HTTPError as e:
+                raise MinerUError(f"文件上传失败: {e}", batch_id=batch_id,
+                                  category="submit_failed", retryable=True) from None
             if put.status_code // 100 != 2:
-                raise MinerUError(f"文件上传失败: HTTP {put.status_code}", batch_id=batch_id)
+                status = put.status_code
+                if status in (401, 403):
+                    cat, retry = "auth_failed", False
+                elif status == 429 or status >= 500:
+                    cat, retry = "submit_failed", True
+                else:
+                    cat, retry = "param_error", False
+                raise MinerUError(f"文件上传失败: HTTP {status}", batch_id=batch_id,
+                                  category=cat, retryable=retry)
         return batch_id
 
     async def poll(self, provider_task_id: str) -> ParsePollResult:
