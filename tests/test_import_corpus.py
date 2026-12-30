@@ -1,4 +1,9 @@
-"""语料导入脚本测试（真实 uvicorn 随机端口 + 白名单跳过 + API 失败呈现）。"""
+"""语料导入脚本测试（真实 uvicorn 随机端口 + 白名单跳过 + API 失败呈现）。
+
+子进程用 `-I` 隔离（忽略 PYTHONUTF8 等环境变量），故两侧显式钉 UTF-8：
+子进程加 `-X utf8`，父进程解码加 `encoding="utf-8"`——否则中文输出按 locale 编解码不一致，
+stdout 解码失败为 None。
+"""
 import subprocess
 import sys
 import threading
@@ -47,11 +52,11 @@ def test_import_reports_success_and_skips(tmp_path):
 
         corpus = _make_corpus(tmp_path)
         r = subprocess.run(
-            [sys.executable, "-I", "scripts/import_corpus.py",
+            [sys.executable, "-I", "-X", "utf8", "scripts/import_corpus.py",
              "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
              "--category", "project_material", "--poll-timeout", "5",
              "--poll-interval", "0.05", str(corpus)],
-            check=False, capture_output=True, text=True, timeout=60,
+            check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
             cwd=Path(__file__).resolve().parents[1],
         )
     finally:
@@ -68,11 +73,11 @@ def test_import_api_error_reported_nonzero(tmp_path):
     # 审查重点 2：API 不可达 → 逐文件失败报告 + 退出非 0，不静默吞
     corpus = _make_corpus(tmp_path)
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/import_corpus.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/import_corpus.py",
          "--api", "http://127.0.0.1:1", "--project", "评测语料",
          "--category", "project_material", "--poll-timeout", "0.2",
          "--poll-interval", "0.02", str(corpus)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode != 0
@@ -108,11 +113,11 @@ def test_import_poll_timeout_reports_once_and_continues(tmp_path):
     (d / "b.pdf").write_bytes(b"%PDF-1.4 b")
     try:
         r = subprocess.run(
-            [sys.executable, "-I", "scripts/import_corpus.py",
+            [sys.executable, "-I", "-X", "utf8", "scripts/import_corpus.py",
              "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
              "--category", "project_material", "--poll-timeout", "0.2",
              "--poll-interval", "0.05", str(d)],
-            check=False, capture_output=True, text=True, timeout=60,
+            check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
             cwd=Path(__file__).resolve().parents[1],
         )
     finally:
@@ -122,6 +127,34 @@ def test_import_poll_timeout_reports_once_and_continues(tmp_path):
     assert r.returncode != 0
     assert r.stdout.count("轮询超时") == 2                        # 两文件各一条（唯一失败行）
     assert "汇总：成功 0 / 失败 2 / 跳过 0" in r.stdout          # 双重计数会是 4
+
+
+def _wait_until_polling(port: int, timeout: float = 120.0) -> None:
+    """确定性同步点：等服务侧出现非终态文件（脚本已上传并在轮询）再关停。
+
+    不能用固定秒数计时关机：脚本冷启动（导入 fastapi/pydantic）在 Windows 上
+    实测 >7s，固定 3s 会让脚本连首个请求都发不出（现象是「API 不可达」而非
+    「轮询查询异常」）。
+    """
+    import json
+    import urllib.request
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/projects", timeout=2) as r:
+                projects = json.loads(r.read())["items"]
+            if projects:
+                pid = projects[0]["id"]
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/api/projects/{pid}/files", timeout=2) as r:
+                    files = json.loads(r.read())["items"]
+                if files and files[0]["parse_status"] not in ("completed", "failed"):
+                    return
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"{timeout:.0f}s 内未观察到非终态文件（脚本未进入轮询）")
 
 
 def test_import_poll_exception_single_report(tmp_path):
@@ -150,25 +183,23 @@ def test_import_poll_exception_single_report(tmp_path):
     d = tmp_path / "corpus3"
     d.mkdir()
     (d / "a.pdf").write_bytes(b"%PDF-1.4 a")
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-X", "utf8", "scripts/import_corpus.py",
+         "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
+         "--category", "project_material", "--poll-timeout", "5",
+         "--poll-interval", "0.05", str(d)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", cwd=Path(__file__).resolve().parents[1],
+    )
     try:
         # 上传后关停服务 → 轮询 get 连接失败 → 异常路径
-        shut = threading.Timer(3.0, lambda: setattr(server, "should_exit", True))
-        shut.daemon = True
-        shut.start()
-        r = subprocess.run(
-            [sys.executable, "-I", "scripts/import_corpus.py",
-             "--api", f"http://127.0.0.1:{port}", "--project", "评测语料",
-             "--category", "project_material", "--poll-timeout", "5",
-             "--poll-interval", "0.05", str(d)],
-            check=False, capture_output=True, text=True, timeout=60,
-            cwd=Path(__file__).resolve().parents[1],
-        )
-        shut.cancel()
+        _wait_until_polling(port)
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+    r_out, r_err = proc.communicate(timeout=120)
 
-    assert r.returncode != 0
-    assert r.stdout.count("轮询查询异常") == 1                 # 单条（旧代码后跟「解析失败」双条）
-    assert r.stdout.count("解析失败") == 0                     # 不再误标
-    assert "汇总：成功 0 / 失败 1 / 跳过 0" in r.stdout
+    assert proc.returncode != 0, (r_out, r_err)
+    assert r_out.count("轮询查询异常") == 1                 # 单条（旧代码后跟「解析失败」双条）
+    assert r_out.count("解析失败") == 0                     # 不再误标
+    assert "汇总：成功 0 / 失败 1 / 跳过 0" in r_out
