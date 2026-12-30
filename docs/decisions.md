@@ -83,7 +83,7 @@
 - 决策：解析后的 markdown 按段落/小节切块存 SQLite FTS5（trigram 分词支持中文），Toolkit 暴露 search 工具供写作智能体在写作中主动检索。零 embedding 基础设施；后续可升级关键词 + 向量混合检索。
 - 推翻了初版决策 D22（无 RAG 直接注入）：需求明确要求写作中主动检索，且资料规模超出一次注入的上下文预算。
 - 风险：trigram 中文检索效果需实测，不理想则切 jieba 分词入库（见 roadmap 待定项）。
-- 状态：FTS5 机制本身确认；检索通道分工被 D27 修订——写作检索不再走 FTS5 search 工具，FTS5 保留给参数候选提取等确定性场景。
+- 状态：FTS5 机制本身确认；检索通道分工被 D27 修订——写作检索不再走 FTS5 search 工具，FTS5 保留给参数候选提取等确定性场景。trigram 中文效果已实测（2026-12-30，4 份真实文档 613 块 / 30 条查询：top-5 100%、top-3 95%、短词 100%，均达标），**不迁移 jieba**；记录见 [scripts/README_EVAL.md](../scripts/README_EVAL.md)。
 
 **D10 文档解析 — MinerU 精准解析 API**
 - 决策：MinerU v4 精准解析 API（Bearer Token 鉴权），输出 zip（markdown + images/ 目录 + middle.json 结构化数据），异步任务轮询。后续可抽象 ParserProvider 接口预留本地部署切换。
