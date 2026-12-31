@@ -3,9 +3,9 @@ import pytest
 
 from solution_writer.db import init_db, new_id
 from solution_writer.repositories.chapters import ChaptersRepo, RollupsRepo
-from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.experiences import ExperiencesRepo
 from solution_writer.repositories.files import FileRepo
+from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
