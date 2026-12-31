@@ -30,7 +30,7 @@ def _chapter(db, pid, order=1, status="writing", content=""):
 def test_running_runs_and_writing_chapters_fail_interrupted(make_app):
     app = make_app(**_APP_KW)
     pid = ProjectRepo(app.state.ctx.db).create("P")["id"]
-    fid = _add_file(app, pid)
+    _add_file(app, pid)
     cid = _chapter(app.state.ctx.db, pid, status="writing", content="部分正文")
     run = RunsRepo(app.state.ctx.db).create(pid, "chapter", chapter_id=cid)
 
