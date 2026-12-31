@@ -24,9 +24,11 @@ class ParamsRepo:
                 "INSERT INTO param_items (id, project_id, canonical_name, unit, value,"
                 " kind, occurrences, status, source, citations_json, note,"
                 " created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, 'item', 1, 'candidate', 'extracted', '[]', '', ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'candidate', 'extracted', ?, ?, ?, ?)",
                 (item_id, project_id, r["canonical_name"], r.get("unit", ""),
-                 r["value"], utc_now(), utc_now()))
+                 r["value"], r.get("kind", "item"), r.get("occurrences", 1),
+                 r.get("citations_json", "[]"), r.get("note", ""),
+                 utc_now(), utc_now()))
             ids.append(item_id)
         return ids
 

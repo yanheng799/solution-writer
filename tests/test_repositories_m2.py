@@ -200,3 +200,26 @@ def test_projects_stage_read_write(db, pid):
     assert repo.get_stage(pid) == "materials"
     repo.set_stage(pid, "params_pending")
     assert repo.get_stage(pid) == "params_pending"
+
+
+def test_params_bulk_insert_roundtrip_declared_fields(db, pid):
+    # 审查修复 Important-1：rows 声明的 kind/occurrences/citations_json/note 必须往返
+    _file(db, pid)
+    repo = ParamsRepo(db)
+    ids = repo.bulk_insert_candidates(pid, [
+        {"canonical_name": "设备清单", "unit": "", "value": "列: 设备/数量",
+         "kind": "table", "occurrences": 3,
+         "citations_json": '[{"citation": "[来源: 项目资料/需求书.pdf > 2.1 > #7]"}]',
+         "note": "同构表格要点"},
+    ])
+    row = repo.get(ids[0])
+    assert row["kind"] == "table"
+    assert row["occurrences"] == 3
+    assert "需求书.pdf" in row["citations_json"]
+    assert row["note"] == "同构表格要点"
+    # 未声明字段仍走默认（切片 2 抽取主路径）
+    ids2 = repo.bulk_insert_candidates(pid, [{"canonical_name": "工期", "unit": "天",
+                                              "value": "90"}])
+    row2 = repo.get(ids2[0])
+    assert row2["kind"] == "item" and row2["occurrences"] == 1
+    assert row2["citations_json"] == "[]" and row2["note"] == ""

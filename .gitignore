@@ -27,3 +27,4 @@ frontend/.vite/
 # 环境
 .env
 .env.local
+.last_run.txt
