@@ -1,4 +1,6 @@
 """M2 repositories 测试（docs/m2-design.md §4 职责划分；切片 1 最小方法集）。"""
+import sqlite3
+
 import pytest
 
 from solution_writer.db import init_db, new_id
@@ -131,7 +133,7 @@ def test_reviews_add_list_delete_unique(db, pid):
     repo.add_review(cid, 1, '[{"severity": "high"}]', "v1", applied=0)
     reviews = repo.list_reviews(cid)
     assert [r["round"] for r in reviews] == [0, 1]
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.IntegrityError):
         repo.add_review(cid, 0, "[]", "dup", applied=0)     # UNIQUE (chapter_id, round)
     repo.delete_reviews(cid)
     assert repo.list_reviews(cid) == []
