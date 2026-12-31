@@ -9,7 +9,7 @@ def test_create_project_201(client):
     body = resp.json()
     assert body["name"] == "特高压组塔方案"
     assert body["id"] and body["created_at"].endswith("Z") and body["updated_at"]
-    assert set(body) == {"id", "name", "created_at", "updated_at"}  # D24：无需求字段
+    assert set(body) == {"id", "name", "stage", "created_at", "updated_at"}  # D24：无需求字段；M2 加 stage
 
 
 def test_create_project_empty_name_422(client):
