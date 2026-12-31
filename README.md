@@ -4,11 +4,18 @@
 
 ## 当前状态
 
-开发环境已就绪。两轮需求拷问已完成，决策记录在 `docs/`（权威来源，README 不再重复维护决策表）：
+**M1（资料摄取链路）已完成并验收**：项目/文件 CRUD、MinerU 解析编排与状态机（含兜底分类、提交重试、启动对账、reparse）、切块与 FTS5 ranked 检索、SSE 事件流、Toolkit 文件工具装配、检索评测脚手架。`uv run pytest` 190 passed，`uv run ruff check .` 通过。
 
-- [docs/decisions.md](docs/decisions.md) — 决策记录（23 条，含被推翻/被修订项及理由）
+FTS5 trigram 中文检索已在 4 份真实文档（613 块）上实测达标（top-5 100% / top-3 95% / 短词 100%），**不迁移 jieba**，记录见 [scripts/README_EVAL.md](scripts/README_EVAL.md)。
+
+**M2（参数确认 / 大纲 / 逐章写作 / 评审 / 经验库）与 M3（前端 + docx 导出）尚未开工**，`frontend/` 仍为占位。
+
+决策与设计文档是权威来源（README 不重复维护决策表）：
+
+- [docs/decisions.md](docs/decisions.md) — 决策记录（27 条，含被推翻/被修订项及理由）
 - [docs/workflow.md](docs/workflow.md) — 方案写作全流程（阶段行为约定、前端布局、数据存放）
 - [docs/roadmap.md](docs/roadmap.md) — 里程碑 M1/M2/M3 与详细设计待定清单
+- [docs/m1-design.md](docs/m1-design.md) — M1 详细设计（API/SSE/表结构/切块/MinerU 集成）
 
 一句话概览：AgentScope 2.x + DashScope 驱动的三角色写作流水线（大纲 → 章节写作 → 评审），MinerU 精准解析摄取资料，SQLite FTS5 关键词检索，参数前置确认，用户历史方案作模板（结构 + 风格参考），自研经验条目库沉淀写作经验；React 18 + AntD 左右两栏自研前端，SSE 流式；uv 管理，Python ≥ 3.11。
 

@@ -2,211 +2,211 @@
   {
     "id": "q01",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #1",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "高塔组立",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 一、整机性能及参数介绍"
   },
   {
     "id": "q02",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #2",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "铁塔组立",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**12、标准工艺施工** > **12.2 标准工艺及技术控制措施** > **12.2.7 标准工艺应用清单**"
   },
   {
     "id": "q03",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #3",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "张力放线",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**6、安全管理体系** > **6.5 危险点、薄弱环节分析预测及预防措施** > **6.5.2 特殊施工方法及控制措施**"
   },
   {
     "id": "q04",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #4",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "不停电跨越",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**6、安全管理体系** > **6.5 危险点、薄弱环节分析预测及预防措施** > **6.5.2 特殊施工方法及控制措施**"
   },
   {
     "id": "q05",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #5",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "安全风险",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**6、安全管理体系** > **6.5 危险点、薄弱环节分析预测及预防措施** > **6.5.2 特殊施工方法及控制措施**"
   },
   {
     "id": "q06",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #6",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "施工机具",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**10、施工方法与资源需求计划** > **10.2 施工方法及主施工机具选择** > **10.2.2 主要工器具选择**"
   },
   {
     "id": "q07",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #7",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "绿色施工",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**6、安全管理体系** > **6.4 安全管控重点措施** > **6.4.8 安全文明施工管理**"
   },
   {
     "id": "q08",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #8",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "交叉跨越",
+    "expect_file": "2、杆塔明细.pdf",
+    "expect_heading": "甘肃～浙江±800 千伏特高压直流输电线路工程 > 10.1 沿线主要交叉跨越"
   },
   {
     "id": "q09",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #9",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "舆情控制",
+    "expect_file": "3、现场应急处置方案.docx",
+    "expect_heading": "**4 应急处置** > **4.5 舆情控制措施**"
   },
   {
     "id": "q10",
     "kind": "term",
-    "query": "TODO: 中文术语（≥3字，如：核心交换机） #10",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "接地引下线",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**12、标准工艺施工** > **12.2 标准工艺及技术控制措施** > **12.2.7 标准工艺应用清单**"
   },
   {
     "id": "q11",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #1",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "抱杆",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 目录"
   },
   {
     "id": "q12",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #2",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "铁塔",
+    "expect_file": "2、杆塔明细.pdf",
+    "expect_heading": "甘肃～浙江±800 千伏特高压直流输电线路工程 > 目 录"
   },
   {
     "id": "q13",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #3",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "架线",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**1、编制依据** > **1.3 技术标准**"
   },
   {
     "id": "q14",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #4",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "索道",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**1、编制依据** > **1.3 技术标准**"
   },
   {
     "id": "q15",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #5",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "塔材",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 3.4.2 抱杆的操作"
   },
   {
     "id": "q16",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #6",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "基坑",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**1、编制依据** > **1.3 技术标准**"
   },
   {
     "id": "q17",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #7",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "腰环",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 目录"
   },
   {
     "id": "q18",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #8",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "弧垂",
+    "expect_file": "2、杆塔明细.pdf",
+    "expect_heading": "甘肃～浙江±800 千伏特高压直流输电线路工程 > 10.2 导线对地及交叉跨越距离"
   },
   {
     "id": "q19",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #9",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "防雷",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 2.1.1安装拆卸总则"
   },
   {
     "id": "q20",
     "kind": "short",
-    "query": "TODO: 两字词（如：带宽） #10",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "污区",
+    "expect_file": "2、杆塔明细.pdf",
+    "expect_heading": "甘肃～浙江±800 千伏特高压直流输电线路工程 > 目 录"
   },
   {
     "id": "q21",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #1",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "ZB-2YD-40/16/640",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 1.1 整机性能参数"
   },
   {
     "id": "q22",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #2",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "40/16/640",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 1.1 整机性能参数"
   },
   {
     "id": "q23",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #3",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "DL/T 5235",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**16、附件** > **16.4 本工程施工质量强制性条文具体执行内容及措施**"
   },
   {
     "id": "q24",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #4",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "额定起重量",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 2）负荷试验"
   },
   {
     "id": "q25",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #5",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "M16",
+    "expect_file": "7、750抱杆150米说明书-ZB-2YD-40-16-640（150米）.pdf",
+    "expect_heading": "ZB-2YD-40/16/640 型号双摇臂落地抱杆使用说明书 > 1.3.2 吊臂"
   },
   {
     "id": "q26",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #6",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "C25混凝土",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**2、工程概况与工程实施条件分析** > **2.2 工程设计特点、工程量** > **2.2.1 工程设计特点**"
   },
   {
     "id": "q27",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #7",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "OPGW",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**12、标准工艺施工** > **12.2 标准工艺及技术控制措施** > **12.2.7 标准工艺应用清单**"
   },
   {
     "id": "q28",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #8",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "kN",
+    "expect_file": "2、杆塔明细.pdf",
+    "expect_heading": "甘肃～浙江±800 千伏特高压直流输电线路工程 > 6 导地线型号"
   },
   {
     "id": "q29",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #9",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "kW",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**10、施工方法与资源需求计划** > **10.2 施工方法及主施工机具选择** > **10.2.2 主要工器具选择**"
   },
   {
     "id": "q30",
     "kind": "model",
-    "query": "TODO: 型号参数（如：S12700E） #10",
-    "expect_file": "TODO: 语料文件名（逐字，如：需求书.pdf）",
-    "expect_heading": "TODO: 章节 heading_path（逐字，如：2.1 网络架构）"
+    "query": "Q235",
+    "expect_file": "1、项目管理实施规划（陕4标）.docx",
+    "expect_heading": "**2、工程概况与工程实施条件分析** > **2.2 工程设计特点、工程量** > **2.2.1 工程设计特点**"
   }
 ]

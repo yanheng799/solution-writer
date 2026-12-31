@@ -1,4 +1,9 @@
-"""评测脚本空跑测试（验收 4：空语料不出错）。"""
+"""评测脚本空跑测试（验收 4：空语料不出错）。
+
+子进程用 `-I` 隔离（忽略 PYTHONUTF8 等环境变量），故两侧显式钉 UTF-8：
+子进程加 `-X utf8`，父进程解码加 `encoding="utf-8"`——否则中文输出按 locale 编解码不一致，
+stdout 解码失败为 None。
+"""
 import json
 import subprocess
 import sys
@@ -7,18 +12,18 @@ from pathlib import Path
 
 def test_eval_script_runs_on_empty_corpus(tmp_path):
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/eval_retrieval.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(tmp_path / "empty"), "--queries", "scripts/queries.json"],
         check=False,
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
     assert "0" in r.stdout                                   # 空语料 → 0 条评估
 
 
-def test_queries_json_has_30_todos_grouped():
-    # 脚手架结构：30 条（term/short/model 各 10），占位 TODO 不污染指标
+def test_queries_json_has_30_grouped_annotations():
+    # 查询集结构：30 条（term/short/model 各 10），且已全部完成真实标注（无 TODO 占位）
     queries = json.loads(Path("scripts/queries.json").read_text(encoding="utf-8"))
     assert len(queries) == 30
     kinds = [q["kind"] for q in queries]
@@ -26,7 +31,9 @@ def test_queries_json_has_30_todos_grouped():
     assert kinds.count("short") == 10
     assert kinds.count("model") == 10
     assert all(q["id"] == f"q{i + 1:02d}" for i, q in enumerate(queries))
-    assert all(q["query"].startswith("TODO:") for q in queries)
+    for q in queries:
+        for field in ("query", "expect_file", "expect_heading"):
+            assert q[field] and not q[field].startswith("TODO:"), (q["id"], field)
 
 
 def test_eval_skips_todo_entries_and_reports(make_app):
@@ -37,11 +44,17 @@ def test_eval_skips_todo_entries_and_reports(make_app):
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
     ProjectRepo(app.state.db).create("P")   # 有项目（TODO 跳过后 0 条评估）
+    todo_file = app.state.settings.data_dir / "q_todo.json"
+    todo_file.write_text(json.dumps([
+        {"id": f"q{i + 1:02d}", "kind": ("term", "short", "model")[i % 3],
+         "query": f"TODO: 占位 #{i + 1}", "expect_file": "TODO: 文件",
+         "expect_heading": "TODO: 章节"} for i in range(30)
+    ], ensure_ascii=False), encoding="utf-8")
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/eval_retrieval.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir),
-         "--queries", "scripts/queries.json"],
-        check=False, capture_output=True, text=True, timeout=60,
+         "--queries", str(todo_file)],
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
@@ -66,9 +79,9 @@ def test_conclusion_gated_on_annotation_complete(make_app):
          "expect_file": "TODO:", "expect_heading": "TODO:"},
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/eval_retrieval.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
@@ -91,9 +104,9 @@ def test_todo_in_expect_fields_also_skipped(make_app):
          "expect_file": "TODO: 语料文件名", "expect_heading": "标题"},
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/eval_retrieval.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
@@ -137,9 +150,9 @@ def test_metric_scope_short_excluded_from_ranked(make_app):
          "expect_file": "需求书.pdf", "expect_heading": "标题"},          # short 命中
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
-        [sys.executable, "-I", "scripts/eval_retrieval.py",
+        [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
