@@ -247,7 +247,7 @@ def test_delete_project_cascades_m2_keeps_global(m2):
     _chapter(db, pid)
     _run(db, pid)
     _experience(db, scope="project", project_id=pid)
-    global_eid = _experience(db, scope="global")
+    _experience(db, scope="global")
     db.conn().execute(
         "INSERT INTO outlines (project_id, content_md, status, created_at, updated_at)"
         " VALUES (?, '# 大纲', 'draft', ?, ?)", (pid, T, T))
@@ -266,7 +266,7 @@ def test_delete_project_cascades_m2_keeps_global(m2):
 
 def test_experiences_fts_triggers(m2):
     db, pid = m2
-    eid = _experience(db, scope="project", project_id=pid)
+    _experience(db, scope="project", project_id=pid)
     row = db.conn().execute(
         "INSERT INTO experiences (project_id, scope, category, content, source,"
         " created_at, updated_at)"
@@ -294,7 +294,7 @@ def test_experiences_fts_triggers(m2):
 
 
 def test_migration_idempotent_on_reapply(m2):
-    db, pid = m2
+    db, _pid = m2
     from pathlib import Path
 
     from solution_writer.db import init_db
