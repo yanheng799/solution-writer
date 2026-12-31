@@ -50,6 +50,14 @@ class ChaptersRepo:
             (project_id,)).fetchall()
         return [dict(r) for r in rows]
 
+    def list_by_status_all(self, status: str) -> list[dict]:
+        """全库按状态扫描（启动恢复用，docs/m2-design.md §5.5）。"""
+        cols = ", ".join(_LIST_COLUMNS) + ", content_md"
+        rows = self._db.conn().execute(
+            f"SELECT {cols} FROM chapters WHERE status = ? ORDER BY order_index",
+            (status,)).fetchall()
+        return [dict(r) for r in rows]
+
     def list_by_status(self, project_id: str, status: str) -> list[dict]:
         cols = ", ".join(_LIST_COLUMNS)
         rows = self._db.conn().execute(
