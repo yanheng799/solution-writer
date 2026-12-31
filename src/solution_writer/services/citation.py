@@ -3,7 +3,9 @@
 全链路（search API、通道二 search_ranked 工具、M2 参数溯源）共用同一构造。
 """
 
-CATEGORY_CN = {"project_material": "项目资料", "template": "模板", "exemplar": "优秀样例"}
+from solution_writer.domain.models import CategoryCN
+
+CATEGORY_CN = CategoryCN
 
 __all__ = ["CATEGORY_CN", "build_citation", "citation_display"]
 

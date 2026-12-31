@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     mineru_base_url: str = "https://mineru.net/api/v4"
     max_poll_seconds: int = 1800
     poll_base_interval: float = 3.0  # 轮询起始间隔秒，×1.5 封顶 15s（§10.3）
+    heartbeat_seconds: float = 15.0  # SSE 心跳间隔（§6.2）
     submit_retry_base_seconds: float = 1.0  # 提交重试退避基值，×4^n → 1s/4s/16s（§10.4）
     fts_tokenizer: str = "trigram"
     mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")

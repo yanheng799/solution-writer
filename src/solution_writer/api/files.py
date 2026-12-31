@@ -11,18 +11,17 @@ from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from solution_writer.api.deps import get_db, get_settings
+from solution_writer.api.deps import get_ctx, get_db, get_settings
 from solution_writer.api.errors import ApiError
 from solution_writer.config import Settings
 from solution_writer.db import Database, new_id
-from solution_writer.repositories.files import NON_TERMINAL_STATUSES, FileRepo
+from solution_writer.domain.models import ALLOWED_SUFFIXES, BUSY_STATUSES, CATEGORIES
+from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.projects import ProjectRepo
-from solution_writer.services.ingest import schedule_parse
+from solution_writer.services.ingest import parse_file
+from solution_writer.services.parse_state import reset_for_reparse
 
 router = APIRouter()
-
-CATEGORIES = {"project_material", "template", "exemplar"}
-ALLOWED_SUFFIXES = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png"}
 _LIST_FIELDS = (
     "id", "category", "original_filename", "parse_status", "file_size",
     "chunk_count", "image_count", "created_at", "updated_at",
@@ -38,13 +37,14 @@ def _list_item(row: dict) -> dict:
     return {k: row[k] for k in _LIST_FIELDS}
 
 
-def _detail(row: dict) -> dict:
+def file_public_dict(row: dict) -> dict:
+    """202/GET 响应体（单一塑形点——upload/reparse/get 共用，M2/M3 加字段只改这里）。"""
     return {
-        **_list_item(row),
-        "parse_error_code": row["parse_error_code"],
-        "parse_error_message": row["parse_error_message"],
-        "middle_json_available": row["middle_json_path"] is not None,
-        "mineru_batch_id": row["mineru_batch_id"],
+        "id": row["id"], "project_id": row["project_id"], "category": row["category"],
+        "original_filename": row["original_filename"], "parse_status": row["parse_status"],
+        "file_size": row["file_size"], "mime_type": row["mime_type"],
+        "markdown_path": row["markdown_path"],
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
 
 
@@ -107,16 +107,9 @@ def upload_file(
         file_size=size,
         mime_type=file.content_type or "application/octet-stream",
     )
-    body = {
-        "id": row["id"], "project_id": row["project_id"], "category": row["category"],
-        "original_filename": row["original_filename"], "parse_status": row["parse_status"],
-        "file_size": row["file_size"], "mime_type": row["mime_type"],
-        "markdown_path": row["markdown_path"],
-        "created_at": row["created_at"], "updated_at": row["updated_at"],
-    }
     # 上传即触发解析（issue #5）：202 响应发出后由 BackgroundTask 调度后台协程
-    return JSONResponse(status_code=202, content=body,
-                        background=BackgroundTask(schedule_parse, request.app, file_id))
+    return JSONResponse(status_code=202, content=file_public_dict(row),
+                        background=BackgroundTask(parse_file, get_ctx(request), file_id))
 
 
 @router.get("")
@@ -132,7 +125,7 @@ def get_file(project_id: str, file_id: str, db: Annotated[Database, Depends(get_
     row = FileRepo(db).get(file_id)
     if row is None or row["project_id"] != project_id:
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
-    return _detail(row)
+    return {**file_public_dict(row), "parse_error_code": row["parse_error_code"], "parse_error_message": row["parse_error_message"], "middle_json_available": row["middle_json_path"] is not None, "mineru_batch_id": row["mineru_batch_id"]}
 
 
 @router.post("/{file_id}/reparse", status_code=202)
@@ -150,17 +143,9 @@ def reparse_file(
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
     if row["parse_status"] != "failed":
         raise ApiError(409, "parse_not_failed", "仅 failed 状态可重新解析")
-    FileRepo(db).update(file_id, parse_status="pending", parse_error_code=None,
-                        parse_error_message=None, markdown_path=None,
-                        middle_json_path=None, full_zip_url=None)
-    fresh = FileRepo(db).get(file_id)
-    body = {"id": fresh["id"], "project_id": fresh["project_id"],
-            "category": fresh["category"], "original_filename": fresh["original_filename"],
-            "parse_status": fresh["parse_status"], "file_size": fresh["file_size"],
-            "mime_type": fresh["mime_type"], "markdown_path": fresh["markdown_path"],
-            "created_at": fresh["created_at"], "updated_at": fresh["updated_at"]}
-    return JSONResponse(status_code=202, content=body,
-                        background=BackgroundTask(schedule_parse, request.app, file_id))
+    reset_for_reparse(FileRepo(db), file_id)             # 迁移唯一权威（§10.3）
+    return JSONResponse(status_code=202, content=file_public_dict(FileRepo(db).get(file_id)),
+                        background=BackgroundTask(parse_file, get_ctx(request), file_id))
 
 
 @router.delete("/{file_id}", status_code=204)
@@ -174,7 +159,7 @@ def delete_file(
     row = FileRepo(db).get(file_id)
     if row is None or row["project_id"] != project_id:
         raise ApiError(404, "file_not_found", f"文件不存在: {file_id}")
-    if row["parse_status"] in NON_TERMINAL_STATUSES:
+    if row["parse_status"] in BUSY_STATUSES:
         raise ApiError(409, "file_busy", "文件解析非终态，不能删除")
     shutil.rmtree(settings.data_dir / "projects" / project_id / "files" / file_id,
                   ignore_errors=True)

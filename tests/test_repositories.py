@@ -91,10 +91,10 @@ def test_file_list_with_counts(db, pid):
     ChunkRepo(db).bulk_insert(
         pid, "f1", [{"chunk_index": 0, "heading_path": "h", "text": "内容一"}]
     )
-    ImageRepo(db).create(
-        image_id="i1", project_id=pid, source_file_id="f1",
-        stored_path="x/images/a.jpg", zip_entry_name="images/a.jpg",
-    )
+    ImageRepo(db).bulk_create(pid, "f1", [
+        {"zip_entry_name": "images/a.jpg", "stored_path": "x/images/a.jpg",
+         "markdown_ref": None, "chunk_index": None, "page_no": None}],
+        chunk_rowids={})
     items = FileRepo(db).list_by_project(pid)
     assert len(items) == 1
     assert items[0]["chunk_count"] == 1
@@ -164,18 +164,17 @@ def test_chunk_delete_by_file(db, pid):
 
 
 def test_image_create_list_get(db, pid):
+    # 死方法 create/next_id 已删（#10）：写入统一走 bulk_create
     _file(db, pid, "f1")
-    ChunkRepo(db).bulk_insert(pid, "f1", [{"chunk_index": 0, "heading_path": "", "text": "t"}])
-    ImageRepo(db).create(
-        image_id="i1", project_id=pid, source_file_id="f1",
-        stored_path="x/images/a.jpg", zip_entry_name="images/a.jpg",
-        markdown_ref="![a](images/a.jpg)", width=800, height=600,
-        page_no=3, chunk_id=1,
-    )
+    rowids = ChunkRepo(db).bulk_insert(pid, "f1", [{"chunk_index": 0, "heading_path": "", "text": "t"}])
+    ImageRepo(db).bulk_create(pid, "f1", [
+        {"zip_entry_name": "images/a.jpg", "stored_path": "x/images/a.jpg",
+         "markdown_ref": "![a](images/a.jpg)", "width": 800, "height": 600,
+         "page_no": 3, "chunk_index": 0}], chunk_rowids=rowids)
     items = ImageRepo(db).list_by_project(pid)
     assert len(items) == 1
-    assert items[0]["chunk_id"] == 1
-    assert ImageRepo(db).get("i1")["zip_entry_name"] == "images/a.jpg"
+    assert items[0]["chunk_id"] == rowids[0]
+    assert ImageRepo(db).get(items[0]["id"])["zip_entry_name"] == "images/a.jpg"
     assert ImageRepo(db).get("missing") is None
 
 

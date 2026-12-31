@@ -43,8 +43,8 @@ def test_eval_skips_todo_entries_and_reports(make_app):
     fake = FakeProvider(zip_bytes=make_parsed_zip(md="# 标题\n\n核心交换机 S12700E 内容成块。"))
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
-    ProjectRepo(app.state.db).create("P")   # 有项目（TODO 跳过后 0 条评估）
-    todo_file = app.state.settings.data_dir / "q_todo.json"
+    ProjectRepo(app.state.ctx.db).create("P")   # 有项目（TODO 跳过后 0 条评估）
+    todo_file = app.state.ctx.settings.data_dir / "q_todo.json"
     todo_file.write_text(json.dumps([
         {"id": f"q{i + 1:02d}", "kind": ("term", "short", "model")[i % 3],
          "query": f"TODO: 占位 #{i + 1}", "expect_file": "TODO: 文件",
@@ -52,7 +52,7 @@ def test_eval_skips_todo_entries_and_reports(make_app):
     ], ensure_ascii=False), encoding="utf-8")
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
-         "--data-dir", str(app.state.settings.data_dir),
+         "--data-dir", str(app.state.ctx.settings.data_dir),
          "--queries", str(todo_file)],
         check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
@@ -68,9 +68,9 @@ def test_conclusion_gated_on_annotation_complete(make_app):
     fake = FakeProvider(zip_bytes=make_parsed_zip(md="# 标题\n\n核心交换机 S12700E 内容成块。"))
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
-    ProjectRepo(app.state.db).create("P")
+    ProjectRepo(app.state.ctx.db).create("P")
     # 写一份只有 1 条已标注的 queries（其余 TODO）
-    qfile = app.state.settings.data_dir / "q.json"
+    qfile = app.state.ctx.settings.data_dir / "q.json"
     import json as _json
     _json.dump([
         {"id": "q01", "kind": "term", "query": "核心交换机",
@@ -80,7 +80,7 @@ def test_conclusion_gated_on_annotation_complete(make_app):
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
-         "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
+         "--data-dir", str(app.state.ctx.settings.data_dir), "--queries", str(qfile)],
         check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
@@ -96,8 +96,8 @@ def test_todo_in_expect_fields_also_skipped(make_app):
     fake = FakeProvider(zip_bytes=make_parsed_zip(md="# 标题\n\n核心交换机 S12700E 内容成块。"))
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
-    ProjectRepo(app.state.db).create("P")
-    qfile = app.state.settings.data_dir / "q.json"
+    ProjectRepo(app.state.ctx.db).create("P")
+    qfile = app.state.ctx.settings.data_dir / "q.json"
     import json as _json
     _json.dump([
         {"id": "q01", "kind": "term", "query": "核心交换机",
@@ -105,7 +105,7 @@ def test_todo_in_expect_fields_also_skipped(make_app):
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
-         "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
+         "--data-dir", str(app.state.ctx.settings.data_dir), "--queries", str(qfile)],
         check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
@@ -123,23 +123,23 @@ def test_metric_scope_short_excluded_from_ranked(make_app):
         md="# 标题\n\n核心交换机 S12700E 带宽充足内容成块。"))
     app = make_app(provider_factory=lambda: fake, mineru_api_token="tok",
                    poll_base_interval=0.01)
-    pid = ProjectRepo(app.state.db).create("P")["id"]
+    pid = ProjectRepo(app.state.ctx.db).create("P")["id"]
     # 直接入库一个文件+块（不经解析，精确控制 heading_path）
     from solution_writer.db import new_id
     from solution_writer.repositories.chunks import ChunkRepo
     from solution_writer.repositories.files import FileRepo
     from solution_writer.services.search import search_project
     from tests.fakes import FakeProvider, make_parsed_zip
-    fid = FileRepo(app.state.db).create(file_id=new_id(), project_id=pid,
+    fid = FileRepo(app.state.ctx.db).create(file_id=new_id(), project_id=pid,
                                         category="project_material",
                                         original_filename="需求书.pdf",
                                         stored_path="/x", file_size=1,
                                         mime_type="application/pdf")["id"]
-    ChunkRepo(app.state.db).bulk_insert(pid, fid, [
+    ChunkRepo(app.state.ctx.db).bulk_insert(pid, fid, [
         {"chunk_index": 0, "heading_path": "标题", "text": "核心交换机 S12700E 带宽充足内容成块。",
          "page_numbers": "", "char_start": 0, "char_end": 0}])
-    assert search_project(app.state.db, pid, "核心交换机")[0]["heading_path"] == "标题"
-    qfile = app.state.settings.data_dir / "q.json"
+    assert search_project(app.state.ctx.db, pid, "核心交换机")[0]["heading_path"] == "标题"
+    qfile = app.state.ctx.settings.data_dir / "q.json"
     import json as _json
     _json.dump([
         {"id": "q01", "kind": "term", "query": "核心交换机",
@@ -151,7 +151,7 @@ def test_metric_scope_short_excluded_from_ranked(make_app):
     ], qfile.open("w", encoding="utf-8"), ensure_ascii=False)
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
-         "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
+         "--data-dir", str(app.state.ctx.settings.data_dir), "--queries", str(qfile)],
         check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )

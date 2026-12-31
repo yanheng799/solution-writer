@@ -16,38 +16,28 @@ class ChunkRepo:
 
         返回 {chunk_index: rowid} 映射——rowid 即 chunks.id（FTS 外部内容锚点，
         T-3），images.chunk_id 归属依赖它。逐条 INSERT 以收集 lastrowid。
-        事务感知：调用方已开事务（store_chunks_and_images 单事务包裹）时沿用，
-        不再嵌套 BEGIN/COMMIT。
+        事务约定（#7）：repo 永不自带事务，由调用方包裹（store_chunks_and_images
+        是唯一事务点；直测/独立调用方自行 BEGIN/COMMIT）。
         """
         conn = self._db.conn()
-        own_tx = not conn.in_transaction
-        if own_tx:
-            conn.execute("BEGIN")
         mapping: dict[int, int] = {}
-        try:
-            for c in chunks:
-                cur = conn.execute(
-                    "INSERT INTO chunks (project_id, source_file_id, chunk_index, heading_path,"
-                    " page_numbers, char_start, char_end, text)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        project_id,
-                        source_file_id,
-                        c["chunk_index"],
-                        c.get("heading_path", ""),
-                        c.get("page_numbers", ""),
-                        c.get("char_start", 0),
-                        c.get("char_end", 0),
-                        c["text"],
-                    ),
-                )
-                mapping[c["chunk_index"]] = cur.lastrowid
-            if own_tx:
-                conn.execute("COMMIT")
-        except BaseException:
-            if own_tx:
-                conn.execute("ROLLBACK")
-            raise
+        for c in chunks:
+            cur = conn.execute(
+                "INSERT INTO chunks (project_id, source_file_id, chunk_index, heading_path,"
+                " page_numbers, char_start, char_end, text)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id,
+                    source_file_id,
+                    c["chunk_index"],
+                    c.get("heading_path", ""),
+                    c.get("page_numbers", ""),
+                    c.get("char_start", 0),
+                    c.get("char_end", 0),
+                    c["text"],
+                ),
+            )
+            mapping[c["chunk_index"]] = cur.lastrowid
         return mapping
 
     def delete_by_file(self, source_file_id: str) -> None:

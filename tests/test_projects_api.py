@@ -28,7 +28,7 @@ def test_list_projects(client):
 
 def test_get_project_detail_with_file_stats(client, app):
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
-    repo = FileRepo(app.state.db)
+    repo = FileRepo(app.state.ctx.db)
     repo.create(
         file_id="f1", project_id=pid, category="project_material",
         original_filename="a.pdf", stored_path="x", file_size=1, mime_type="application/pdf",
@@ -75,10 +75,10 @@ def test_delete_project_busy_409(client, app):
     from solution_writer.repositories.files import FileRepo
 
     fid = new_id()
-    dest = (app.state.settings.data_dir / "projects" / pid / "files" / fid / "需求书.pdf")
+    dest = (app.state.ctx.settings.data_dir / "projects" / pid / "files" / fid / "需求书.pdf")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(b"%PDF-1.4")
-    FileRepo(app.state.db).create(file_id=fid, project_id=pid,
+    FileRepo(app.state.ctx.db).create(file_id=fid, project_id=pid,
                                   category="project_material", original_filename="需求书.pdf",
                                   stored_path=str(dest), file_size=8,
                                   mime_type="application/pdf")
@@ -97,7 +97,7 @@ def test_delete_project_removes_disk_tree(client, app, tmp_path):
         files={"file": ("a.pdf", b"%PDF", "application/pdf")},
         data={"category": "project_material"},
     ).json()["id"]
-    FileRepo(app.state.db).update(fid, parse_status="completed")
+    FileRepo(app.state.ctx.db).update(fid, parse_status="completed")
     assert (tmp_path / "data" / "projects" / pid).exists()
     assert client.delete(f"/api/projects/{pid}").status_code == 204
     assert not (tmp_path / "data" / "projects" / pid).exists()
