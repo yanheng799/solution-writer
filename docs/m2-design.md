@@ -5,6 +5,10 @@
 > 覆盖 roadmap 待定 **#4（三角色提示词与每章上下文构成）**、**#5（经验条目提炼时机与去重合并）**、**#2 的 M2 部分（表结构）**、**#9 的智能体层测试策略**。
 > 关联：[m1-design.md](m1-design.md)（citation 构造、检索双通道、SSE 总线、repository 隔离等约定直接复用，本文不重复解释）。
 > 约束：本文件不修改 M1 已实现代码与 `000_init.sql`；新增结构全部落在 `001_m2.sql`。DDL 已在本机 SQLite 3.50.4 文件库逐字执行验证（ALTER/CHECK/UNIQUE/级联/FTS 触发器/integrity-check）。
+>
+> **审查修订（2026-12-31，opus 架构审查后落地）**：C1 门禁矛盾按用户裁决「扩门禁」修正（§5.1/§6.2/§9.5 对齐——completed 阶段允许编辑/再确认大纲与章节重生成，受理后 stage 回落 writing）；I1 衔接签名以 PR #19 重构后为准（`ctx: AppContext` 风格，model_factory 落 AppContext 字段）；I2 切片顺序修正；I3 locate_chunk 路径基准统一为 workdir；I4 补 `chapter.confirmed`/`chapter.rechecked` 事件；I5 参数状态机补三条迁移；I6 正文图片引用规范；I7 `target_chars` 配置化；Minor 择要（错误码附注/outline_busy/原子口径/分词措辞/标注表位置/静默删章言明等）随文修订。
+
+## 1. 范围与非目标
 
 ## 1. 范围与非目标
 
@@ -92,6 +96,7 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 | outline_pending | `POST /outline/confirm` 成功 | writing |
 | writing | 全部章节 `status=confirmed` | completed |
 | completed | 大纲再次确认新增章节（新增章 `pending`） | writing |
+| completed | 任一章 `POST …/generate` 受理（含 stale 章重写） | writing（审查修订 C1：completed 门禁放开，§6.2 同步） |
 | completed | 参数变更导致某章 `stale` | completed（阶段不变；`document` 端点因存在非 confirmed 章而 409） |
 
 阶段是**门禁**而非真相：端点允许的 stage 见 §6.3 各端点；越级调用返回 409 `project_stage_invalid`，message 给出当前阶段。每次阶段迁移推 `project.stage` SSE 事件。
@@ -105,6 +110,9 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 | candidate | `PATCH` 置 rejected | rejected |
 | confirmed / modified | `PATCH` 改值或改单位 | modified（`original_value` 保留首次抽取值） |
 | rejected | `PATCH` 置 confirmed（用户反悔） | confirmed |
+| modified | `PATCH` 置 confirmed（用户接受改值） | confirmed（审查修订 I5） |
+| confirmed / modified | `PATCH` 置 rejected（接受后反悔剔除） | rejected（审查修订 I5） |
+| confirmed / modified / rejected | `PATCH` 仅改 `canonical_name` 或 `note` | 状态不变（审查修订 I5） |
 
 - 无 `candidate` 之外的自动迁移；`confirm` 端点要求无 `candidate` 残留（A3）。
 - `confirmed` / `modified` 是写作注入的唯一来源。
@@ -133,8 +141,8 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 
 ### 5.5 并发与重启恢复
 
-- **同一把项目锁**：解析（M1 `services/ingest.py`）与写作（参数抽取、大纲生成、章节生成）共用 `get_project_lock(app, project_id)`（`app.state.project_locks`）。同项目内所有重任务串行；跨项目并行（D26）。
-- **拒绝而非排队**（写作与解析的差异，设计决策）：写作类端点进入前先查本项目在途 `writing_runs(status=running)` 或 `lock.locked()`，命中即 409（`chapter_busy` / `params_busy`），不排队。理由：写作单次分钟级，排队会叠加超时并使"谁在等"不可见；解析侧（M1）保持排队语义不变。
+- **同一把项目锁**：解析（M1 `services/ingest.py`）与写作（参数抽取、大纲生成、章节生成）共用同一把项目锁。**衔接签名以 PR #19 重构后为准**：`get_project_lock(ctx: AppContext, project_id)`（`ctx.project_locks`），后台协程/端点统一收 `ctx: AppContext`；M2 新增的 `model_factory` 落 `AppContext` 新字段（与 db/settings/parser_provider_factory 同型，见 `app_context.py`）。同项目内所有重任务串行；跨项目并行（D26）。
+- **拒绝而非排队**（写作与解析的差异，设计决策）：写作类端点进入前先查本项目在途 `writing_runs(status=running)` 或 `lock.locked()`，命中即 409（`chapter_busy` / `params_busy` / `outline_busy`），不排队。**实现口径（审查修订）**：预检与获取之间不得有 await 点（单线程事件循环内顺序执行即原子）；获取失败即 409，绝不退化为排队。理由：写作单次分钟级，排队会叠加超时并使"谁在等"不可见；解析侧（M1）保持排队语义不变。
 - **跨类互斥**：解析在途时发写作 → 409 `project_busy`（message 说明"资料解析中"）；写作在途时上传文件 → 走 M1 既有排队逻辑（等锁），不新增约束。
 - **重启恢复**（`lifespan` 内，先写作后解析；M1 解析对账逻辑不变）：
   1. `writing_runs.status='running'` → `failed`，`error_code=interrupted`，`error_message="服务重启中断"`；
@@ -151,6 +159,7 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 | 409 | `params_pending_items` | 确认时仍有 `candidate`（message 含未决数） |
 | 409 | `params_empty` | 0 条可注入参数且未显式 `ack_empty` |
 | 409 | `params_busy` | 同项目参数抽取在途 |
+| 409 | `outline_busy` | 大纲生成在途（审查修订 Minor-2） |
 | 409 | `outline_conflict` | 再确认删除或重排已 `confirmed` 章 |
 | 409 | `chapter_busy` | 同项目写作在途 |
 | 409 | `chapter_confirmed` | 对 `confirmed` 章调用 `generate` |
@@ -158,6 +167,8 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 | 409 | `chapters_not_confirmed` | 汇总导出时存在非 `confirmed` 章 |
 | 422 | `outline_empty` / `outline_parse_failed` | 大纲为空 / 无任何 `#` 标题可解析 |
 | 500 | `internal_error` | 未预期异常 |
+
+复用 M1 码（审查修订 Minor-1）：`project_busy`（解析与写作跨类互斥，§5.5）、`validation_error`（422，含 PATCH UNIQUE 冲突）；503 `model_unavailable`（DashScope key 缺失，§15）。
 
 章节 `failed` 的 `error_code`（非 HTTP，落 `chapters.error_code`）：`model_error`（retryable）、`context_overflow`（重试无效，需人工缩章）、`interrupted`（retryable）。
 
@@ -181,11 +192,11 @@ scripts/eval_params.py             # §9.6 参数抽取 A/B 评测骨架
 | POST | `/api/projects/{pid}/params/confirm` | 参数清单确认（进入 outline_pending） | 200 | params_pending |
 | POST | `/api/projects/{pid}/outline/generate` | 大纲生成（异步 run） | 202 | outline_pending |
 | GET | `/api/projects/{pid}/outline` | 当前大纲（Markdown + 状态 + 版本） | 200 | 全部 |
-| PUT | `/api/projects/{pid}/outline` | 用户编辑大纲 Markdown | 200 | outline_pending, writing |
-| POST | `/api/projects/{pid}/outline/confirm` | 解析并确认大纲 → 章节 | 200 | outline_pending, writing |
+| PUT | `/api/projects/{pid}/outline` | 用户编辑大纲 Markdown | 200 | outline_pending, writing, completed |
+| POST | `/api/projects/{pid}/outline/confirm` | 解析并确认大纲 → 章节 | 200 | outline_pending, writing, completed |
 | GET | `/api/projects/{pid}/chapters` | 章节列表（不含正文） | 200 | 全部 |
 | GET | `/api/projects/{pid}/chapters/{cid}` | 章节详情（含正文、评审历史、摘要） | 200 | 全部 |
-| POST | `/api/projects/{pid}/chapters/{cid}/generate` | 生成/重生成该章（异步 run） | 202 | writing |
+| POST | `/api/projects/{pid}/chapters/{cid}/generate` | 生成/重生成该章（异步 run） | 202 | writing, completed |
 | POST | `/api/projects/{pid}/chapters/{cid}/confirm` | 确认章节（可直接带编辑后正文） | 200 | writing, completed |
 | POST | `/api/projects/{pid}/chapters/{cid}/recheck` | `stale → confirmed`（已复核） | 200 | writing, completed |
 | POST | `/api/projects/{pid}/chapters/recheck-all` | 批量置为已复核 | 200 | writing, completed |
@@ -381,6 +392,8 @@ data: {"snapshot": [{"file_id": "…", "parse_status": "parsing"}],
 | `chapter.awaiting_confirm` | 流水线收尾 | `{"chapter_id": "…", "order_index": 4, "issues": [...], "truncated": false, "summary_stale": false}` |
 | `chapter.failed` | 章节失败 | `{"chapter_id": "…", "error_code": "model_error", "retryable": true}` |
 | `chapter.stale` | 参数变更导致章节 stale | `{"chapter_id": "…", "reasons": [{"param_id": "…", "name": "工期", "old_value": "90", "new_value": "120"}]}` |
+| `chapter.confirmed` | 章节确认（含编辑重确认，审查修订 I4） | `{"chapter_id": "…", "edited": false, "summary_regenerated": true}` |
+| `chapter.rechecked` | stale 章复核（单章或批量，审查修订 I4） | `{"chapter_ids": ["…"], "batch": false}` |
 | `experience.distilled` | 提炼完成 | `{"run_id": "…", "created": 2, "merged": 1, "scope": "project"}` |
 | `heartbeat` | 每 15s（沿用） | `{}` |
 
@@ -561,7 +574,9 @@ END;
 
 ```python
 def locate_chunk(file: str, line: int) -> dict:
-    """file 为相对项目资料目录的 md 路径（如 files/<fid>/parsed/full.md），line 为 1 起行号。
+    """file 为相对 LocalBackend workdir（data/projects/{pid}/files）的 md 路径
+    （如 <fid>/parsed/full.md；审查修订 I3——与 §14 workdir 及 Grep/Glob 相对
+    路径基准统一，不带 files/ 前缀），line 为 1 起行号。
 
     实现：读 md → 计算第 line 行首字符偏移 off → 查 source_file_id 对应 chunks 中
     char_start <= off < char_end 的块 → 返回 {citation, citation_fields, heading_path,
@@ -625,7 +640,7 @@ def locate_chunk(file: str, line: int) -> dict:
 
 ### 9.6 A/B 评测（`scripts/eval_params.py`）
 
-- **语料与标注**：同一批已入库语料；人工标注表 `test_data/params_eval.json`：
+- **语料与标注**：同一批已入库语料；人工标注表 `scripts/params_eval.json`（**入库版本库**——审查修订 Minor-9：`test_data/` 已被 gitignore，标注表放该处不可复现）：
 
 ```json
 {"project_id": "<pid>", "items": [{"name": "工期", "value": "90", "unit": "天"}, …]}
@@ -658,7 +673,7 @@ def locate_chunk(file: str, line: int) -> dict:
 2. 与现有 `chapters` 匹配：按「`title` + 该 `title` 在其出现序列中的第 k 次」匹配（支持大纲中重复标题）；
    - 匹配且 `title` 未变 → 保留 `content_md` / `status` / `summary` / `summary_source_hash` / `review_issues_json`，仅更新 `order_index`、`level`、`outline_note`；
    - 未匹配到现有章 → 新增 `status='pending'`；
-   - 现有章在新大纲中不存在 → 若 `status='confirmed'` 或 `stale` → **409 `outline_conflict`**（整事务回滚，message 列出冲突章节）；否则删除（级联删 `chapter_reviews`，`experiences.source_chapter_id` 置 NULL）；
+   - 现有章在新大纲中不存在 → 若 `status='confirmed'` 或 `stale` → **409 `outline_conflict`**（整事务回滚，message 列出冲突章节）；否则删除（级联删 `chapter_reviews`，`experiences.source_chapter_id` 置 NULL）。**注意：`failed`/`awaiting_confirm` 章会被静默删除（审查修订 Minor-11）——已生成内容无提示丢弃，属有意取舍（未确认稿无保留价值）。**；
 3. **唯一约束规避**：保留章的 `order_index` 重排时，先把该项目全部章节 `order_index` 统一偏移 `-1000`，再按新序赋值，避免 `UNIQUE (project_id, order_index)` 瞬时冲突（单事务内）；
 4. 更新 `outlines.status='confirmed'`、`version += 1`；
 5. 章节结构有任何增删或重排 → 删除该项目全部 `chapter_rollups`（前序摘要缓存失效）；
@@ -765,7 +780,7 @@ POST /chapters/{cid}/generate
 | 本章动作 | 是否提炼 | 提炼输入 | 允许产出的 `category` / `source` |
 |----------|----------|----------|-------------------------------|
 | `confirm` 带编辑后正文（diff） | 是 | 原文 vs 编辑稿 diff（截断 2k 字）+ 章节标题 | `preference` / `structure` + `source=edit` |
-| 意见重写（`generate` 后用户要求重写，M3 指令入口；M2 以 `rewrite_instruction` 字段承载） | 是 | 重写指令 + 前后正文摘要 | `preference` / `structure` + `source=rewrite` |
+| 意见重写（`generate` 后用户要求重写，M3 指令入口；M2 以 `writing_runs.meta_json.rewrite_instruction` 承载——审查修订 Minor-5：chapters 无此列，落 run 元数据） | 是 | 重写指令 + 前后正文摘要 | `preference` / `structure` + `source=rewrite` |
 | 仅存在评审 issues（用户直接采纳） | 是 | issues 列表（type/severity/suggestion） | `review` + `source=review` |
 | 无修改、无 issues | 否 | — | — |
 
@@ -780,7 +795,7 @@ POST /chapters/{cid}/generate
                   "scope": "project|global"}]}
 ```
 
-约束：只提取可跨章节复用的规律；不记录本项目具体数值（数值属参数体系）；`content` 统一祈使句（"表格须显式标注单位"）；单次最多 3 条；无规律输出空数组。服务端截断 `content` 至 120 字（超出部分丢弃并记日志）。
+约束：只提取可跨章节复用的规律；不记录本项目具体数值（数值属参数体系）；`content` 统一祈使句（"表格须显式标注单位"）；单次最多 3 条；无规律输出空数组。服务端截断 `content` 至 120 字（超出部分丢弃并记日志）。`param` 类别为 M3「参数变更规律」预留（M2 分流表不产出——审查修订 Minor-5）。
 
 ### 12.3 去重与合并
 
@@ -793,7 +808,7 @@ POST /chapters/{cid}/generate
 
 - **写作召回**：`category ∈ {preference, structure}`，top-5，注入格式为短句列表，总长 ≤600 字。
 - **评审召回**：`category = review`，top-5，注入 ≤600 字。
-- **排序**：先项目级（`scope='project'`，同项目）后全局；同级按 `adopt_count` 降序、`updated_at` 降序；检索走 `experiences_fts`（trigram `MATCH`，查询词 = 本章标题 + `outline_note` 分词后的 ≥3 字词条；FTS 无命中时回退 `LIKE`，同 M1 §9.1 语义）。
+- **排序**：先项目级（`scope='project'`，同项目）后全局；同级按 `adopt_count` 降序、`updated_at` 降序；检索走 `experiences_fts`（trigram `MATCH`，查询词 = 本章标题与 `outline_note` 按**空白与标点切分**后的 ≥3 字词条（审查修订 Minor-8）；FTS 无命中时回退 `LIKE '%词%'` 查 `content` 列——触发条件与 M1 §9.1 不同（此处按无命中回退，非按词条长度分流），特此区分）。
 - **global 限流（启用）**：仅 `source ∈ {template, exemplar, review}` 的条目可进入全局库；`source ∈ {edit, rewrite}` 一律 `scope='project'`（用户个人修改不外溢）。全局召回时，若同类别项目级条目 <3 条，才用全局条目补足到 5 条；项目级已达 3 条则不再注入全局（防止跨项目偏好污染）。服务端在入库侧与召回侧各校验一次。
 
 ### 12.5 数据范围
@@ -804,7 +819,7 @@ POST /chapters/{cid}/generate
 
 ## 13. 提示词骨架
 
-> 模型与温度：默认 `qwen-plus`（`SOLUTION_WRITER_MODEL`），`SOLUTION_WRITER_MODEL_STRONG`（默认 `qwen-max`）供单点切换；温度 写作 0.6 / 评审 0.2 / 摘要 0.2 / 经验 0.2 / 参数抽取 0.2 / 摘要压缩 0.2 / 大纲 0.4（大纲温度未单独裁决，见 §19）。
+> 模型与温度：默认 `qwen-plus`（`SOLUTION_WRITER_MODEL`），`SOLUTION_WRITER_MODEL_STRONG`（默认 `qwen-max`，审查修订 Minor-4：仅供 `review` purpose 可选切换，其余 purpose 固定主模型）；温度 写作 0.6 / 评审 0.2 / 摘要 0.2 / 经验 0.2 / 参数抽取 0.2 / 摘要压缩 0.2 / 大纲 0.4（`SOLUTION_WRITER_TEMPERATURE_OUTLINE`，审查修订 Minor-4 入 §15）。
 
 ### 13.1 参数抽取（system）
 
@@ -863,8 +878,11 @@ POST /chapters/{cid}/generate
 写作经验：{experience_block}
 
 工具使用：
-- 需要资料证据时用 Grep/Glob（相对路径，基准目录 {project_files_dir}）与 Read（必须绝对路径）；
-- 引用资料时保留 citation 展示串；图片用 ![](images/xxx.png)，只用检索到的真实图片路径。
+- 需要资料证据时用 Grep/Glob（相对路径，基准目录为本项目 files/ 目录）与 Read（必须绝对路径，
+  形如 {project_files_dir 绝对路径}\\<fid>\\parsed\\full.md）；
+- 引用资料时保留 citation 展示串；图片引用统一写
+  ![](/api/projects/{pid}/images/<img_id>/content)（审查修订 I6：服务端可解析、
+  多文件无歧义；只用检索到的真实 img_id）。
 
 写作要求：
 1. 只输出本章正文 Markdown，以 `{heading_prefix} {title}` 开头；不输出上级标题、不输出
@@ -873,7 +891,7 @@ POST /chapters/{cid}/generate
    选择并说明依据。
 3. 与前文的衔接依赖前序章节摘要，不要重复前章内容，也不要复述其结尾段落。
 4. 表格用 Markdown 表格，参数须带单位；结构完整（概述—详述—结论/注意点）。
-5. 篇幅目标 {target_chars} 字左右，保持信息密度，不堆砌形容词。
+5. 篇幅目标 {target_chars} 字左右（配置 SOLUTION_WRITER_CHAPTER_TARGET_CHARS，默认 3000；审查修订 I7），保持信息密度，不堆砌形容词。
 ```
 
 ### 13.4 评审（system）
@@ -931,8 +949,8 @@ POST /chapters/{cid}/generate
 
 ## 14. AgentScope 装配
 
-- **模型工厂（可注入）**：`agents/models.py::build_model(settings, purpose: str) -> ChatModel`，按 `purpose ∈ {writing, review, summary, outline, extract, distill}` 取模型名与温度。`create_app(..., model_factory=None)` 与 M1 的 `parser_provider_factory` 同型，测试注入 `FakeModel`（§16）。
-- **实测签名（AgentScope 2.0.13，M1 阶段核实）**：`DashScopeChatModel(credential=DashScopeCredential(api_key=...), model="qwen-plus", stream=True, context_size=131072)`；`Agent(name, system_prompt, model, toolkit=..., model_config=...)`；`Agent.reply(Msg | list[Msg])`；`Agent.reply_stream(...)` 产出 `TextBlockDeltaEvent.delta`；`Toolkit(tools=[...])` + `add_tool`；`FunctionTool(func, name, description, input_schema)`；`UserMsg(name, content)` 工厂；`Msg.get_text_content()`。
+- **模型工厂（可注入）**：`agents/models.py::build_model(settings, purpose: str) -> ChatModel`，按 `purpose ∈ {writing, review, summary, outline, extract, distill}` 取模型名与温度。`model_factory` 作为 **AppContext 新字段**（与 db/settings/parser_provider_factory 同型，衔接 PR #19 重构后的组合根，I1），`create_app(..., model_factory=None)` 注入，测试用 `FakeModel`（§16）。
+- **实测签名（AgentScope 2.0.13 安装包核对；M1 仅实测过文件工具，模型类未实例化——审查修订 Minor-3）**：`DashScopeChatModel(credential=DashScopeCredential(api_key=...), model="qwen-plus", stream=True, context_size=131072)`；`Agent(name, system_prompt, model, toolkit=..., model_config=...)`；`Agent.reply(Msg | list[Msg])`；`Agent.reply_stream(...)` 产出 `TextBlockDeltaEvent.delta`；`Toolkit(tools=[...])` + `add_tool`；`FunctionTool(func, name, description, input_schema)`；`UserMsg(name, content)` 工厂；`Msg.get_text_content()`。
 - **工具集装配**：
   - 写作 / 评审：`build_project_toolkit(project_files_dir)`（M1 通道一，Grep/Read/Glob）+ `FunctionTool(locate_chunk)`（评审需要按行定位引用时可用）；
   - 参数抽取：按 `SOLUTION_WRITER_PARAM_RETRIEVAL` 装配（§9.1），`search_ranked` 以 `FunctionTool` 包装 `services/search.py::search_project`，闭包绑定 `db` + `project_id`；
@@ -956,6 +974,8 @@ POST /chapters/{cid}/generate
 | `SOLUTION_WRITER_MAX_CONTINUATIONS` | 否 | `2` | 自动续写次数上限（§11.6） |
 | `SOLUTION_WRITER_SUMMARY_MAX_TOKENS` | 否 | `512` | 摘要 / 压缩输出上限 |
 | `SOLUTION_WRITER_TEMPERATURE_WRITING` | 否 | `0.6` | 写作温度 |
+| `SOLUTION_WRITER_TEMPERATURE_OUTLINE` | 否 | `0.4` | 大纲生成温度（审查修订 Minor-4） |
+| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | `3000` | 章节篇幅目标字数（提示词 target_chars，审查修订 I7） |
 | `SOLUTION_WRITER_TEMPERATURE_REVIEW` | 否 | `0.2` | 评审 / 摘要 / 经验 / 抽取温度 |
 
 沿用 M1：`SOLUTION_WRITER_DATA_DIR`、`MINERU_API_TOKEN` 等不变。
@@ -971,6 +991,7 @@ POST /chapters/{cid}/generate
   - 摘要：hash 变化重算、失败标记 `summary_stale`；
   - 经验：去重 +1、关键词重合合并触发、global 限流（source 白名单、<3 条补足）、召回排序；
   - stale：命中/未命中/`params_pending` 不联动/批量 recheck；
+  - 门禁与互斥（审查修订 Minor-10）：`project_stage_invalid` 各端点矩阵、`params_busy`/`chapter_busy`/`outline_busy`、`PUT /outline` 的 version 语义、`connected.project` 载荷断言；
   - citation 白名单：非白名单引用被丢弃且 `note=citation_unverified`；`locate_chunk` 行号落在块内/块间/越界三种情形。
 - **集成（真 SQLite 临时库 + TestClient + FakeModel）**：参数确认 → 大纲生成/编辑/确认 → 逐章生成（含 1 次重写）→ 确认 → 汇总 Markdown 全链路；SSE 事件序列断言（`chapter.started → chapter.delta… → chapter.review → chapter.awaiting_confirm`）；重启恢复（直接构造 `running` 行再跑 lifespan，断言转 `failed(interrupted)`）。
 - **不做的**：真实模型质量回归（由 §9.6 评测脚本离线执行，人工看结果）。
@@ -992,8 +1013,8 @@ POST /chapters/{cid}/generate
 1. `001_m2.sql` + `stage` 门禁 + repositories（params / outlines / chapters / experiences / runs）+ 重启恢复骨架；
 2. 参数抽取（`ranked` 模式）+ `locate_chunk` + 归一/分组/截断 + params API + `rejected` 抑制；
 3. 大纲生成 / 编辑 / 确认（解析落 chapters，含再确认与 409 判定）；
-4. 逐章写作流水线（含评审/重写/续写）+ SSE 流式事件；
-5. 上下文预算装配 + 章节摘要 + rollup 压缩与失效；
+4. **上下文预算装配（`services/context.py`）+ 章节摘要（`services/summary.py`）+ rollup 压缩与失效**（审查修订 I2：流水线的依赖前置）；
+5. 逐章写作流水线（组装 → 写作 → 评审/重写/续写 → 摘要）+ SSE 流式事件；
 6. 经验提炼 / 去重 / 召回 / global 限流 + 模板锚点；
 7. 参数变更 `stale` 联动 + `recheck`/`recheck-all` + `document` 汇总；
 8. `scripts/eval_params.py` + `ranked`/`agentic` A/B 跑通并回填 §9.6 数据。
