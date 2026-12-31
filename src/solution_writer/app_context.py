@@ -22,6 +22,8 @@ class AppContext:
     settings: Settings
     #: 每次解析创建一个 Provider 实例（测试注入 FakeProvider 的 seam）
     parser_provider_factory: Callable[[], ParserProvider]
+    #: 模型工厂（M2：purpose → ChatModel；测试注入 FakeModel）
+    model_factory: Callable[[], object]
     #: 项目级解析互斥锁（D26；事件循环单线程内 get-or-create）
     project_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     #: SSE 事件总线（§6.3：项目 → {queue_id: Queue}）
