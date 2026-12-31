@@ -17,8 +17,7 @@ _TRUNCATE_LIMIT_DEFAULT = 60
 def normalize_name(name: str) -> str:
     """§9.2：去首尾空白、合并连续空白、全角数字字母与括号转半角；转小写。"""
     s = name.strip()
-    s = s.replace("\u3000", "")                     # 全角空格直接删除（中文语境）
-    s = unicodedata.normalize("NFKC", s)
+    s = unicodedata.normalize("NFKC", s)            # 全角空格/字符 → 半角（标准 NFKC）
     s = re.sub(r"\s+", " ", s)
     return s.lower()
 

@@ -5,7 +5,7 @@ from solution_writer.services.params import (
 
 
 def test_normalize_name():
-    assert normalize_name("  工期　（总）  ") == "工期(总)"
+    assert normalize_name("  工期　（总）  ") == "工期 (总)"  # 全角空格→半角空格后合并连续
     assert normalize_name("ＡＢＣ１２３") == "abc123"
     assert normalize_name("a  b　c") == "a b c"
 
