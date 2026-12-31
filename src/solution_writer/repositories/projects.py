@@ -48,3 +48,15 @@ class ProjectRepo:
             "total": sum(r["n"] for r in rows),
             "by_parse_status": {r["parse_status"]: r["n"] for r in rows},
         }
+
+    # ---- M2：项目阶段（docs/m2-design.md §5.1）----
+
+    def get_stage(self, project_id: str) -> str:
+        row = self._db.conn().execute(
+            "SELECT stage FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return row["stage"] if row else "materials"
+
+    def set_stage(self, project_id: str, stage: str) -> dict | None:
+        self._db.conn().execute(
+            "UPDATE projects SET stage = ? WHERE id = ?", (stage, project_id))
+        return self.get(project_id)
