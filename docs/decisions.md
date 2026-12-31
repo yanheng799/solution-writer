@@ -34,6 +34,14 @@
 | D25 | 图片使用范围 | 资料图片可用于正文，用户可上传替换任意正文图片 | 确认（扩展 D7 范围） |
 | D26 | 并发与部署假设 | 单用户本地无鉴权，项目级任务互斥 | 确认 |
 | D27 | 检索分工 | 写作检索用自带文件工具；FTS5 ranked 检索留给确定性场景 | 确认（修订 D9） |
+| D28 | 参数检索通道 | 参数候选抽取的检索工具可配置：`ranked`（默认）/ `agentic`（须配 `locate_chunk`）/ `both` | 确认（修订 D27 实施口径） |
+| D29 | 参数清单 | 分组键 `(规范名, 单位)`；冲突组全留不占额度；候选上限 60；确认不允许残留 candidate | 确认 |
+| D30 | 大纲与章节摘要 | 大纲 Markdown 为唯一真相、确认解析为章节；章节摘要独立生成 + hash + rollup 压缩 | 确认 |
+| D31 | 每章上下文预算 | 输入约 12k 分块预算；不含上一章结尾原文；检索证据不预注入 | 确认 |
+| D32 | 评审与续写 | 每版正文评审 1 次、自动重写 ≤2、自动续写 ≤2；issues 照常交付 | 确认 |
+| D33 | 经验条目提炼与召回 | 每章确认后 ≤1 次按动作分流提炼；归一化去重 + ≤1 次批量合并；召回 top-5/≤600 字；global 限流 | 确认（细化 D13） |
+| D34 | 参数变更联动 | 仅「confirmed 且正文含该参数名或旧值」的章节转 `stale`；regenerate / recheck 解除 | 确认 |
+| D35 | 写作并发与恢复 | 解析与写作共用项目锁；同项目串行；重启后非终态转 `failed(interrupted)` 不自动重跑 | 确认（细化 D26） |
 
 ## 决策明细
 
@@ -136,6 +144,47 @@
 - 理由：写作场景检索意图灵活，agentic 检索（换词重查、读上下文）自然契合且免去分块粒度调优；参数提取是流水线批量作业，需要确定性 ranked 结果与结构化出处。单用户本地数据量（几十 MB/项目）下 rg 全扫毫秒级，无需索引。
 - 来源：2026-12-28 用户决策（混合方案）。
 
+### M2 写作主流程
+
+> 以下 8 条于 2026-12-31 逐项裁决确认，详细设计见 [m2-design.md](m2-design.md)。
+
+**D28 参数检索通道 — 工具可配置，agentic 须带确定性锚定（修订 D27 实施口径）**
+- 决策：参数候选抽取的检索工具由 `SOLUTION_WRITER_PARAM_RETRIEVAL` 配置：`ranked`（默认，FTS5 ranked 检索，复用 M1 `search_project`）、`agentic`（Grep/Read/Glob 直查 markdown，但**必须**同时提供确定性工具 `locate_chunk(file, line)`：行号→字符偏移→反查 `chunks.char_start/char_end` 覆盖的块→citation）、`both`（A/B 对照）。两条通道产出同构 citation，溯源（D12）不因通道弱化。
+- 评测：`scripts/eval_params.py` 用同一语料 + 人工参数标注表跑 A/B，达标后（建议 recall ≥0.80 / precision ≥0.70）才考虑切换默认值。
+- 否决：agentic 模式让模型自造引用串（引用不可校验）。
+- 来源：2026-12-31 用户裁决。
+
+**D29 参数清单 — 粒度、截断与确认规则**
+- 决策：分组键 `(规范名, 单位)`；同键同值合并并累加 `occurrences`；同名不同值全部保留为冲突组且**不占** 60 条候选截断额度；同一表头下重复记录 >10 行的同构表格不逐行抽参，只抽「列名 + 取值域 + 引用块」一条；清单按名称字典序返回、同名相邻。
+- 确认：不允许残留 `candidate`（否则 409）；提供一键全部采纳；`rejected` 保留并在后续抽取中抑制同名同值；0 参数须显式确认；用户新增项固定 `modified` + `source=user`；写作只注入 `confirmed`/`modified`。
+- 来源：2026-12-31 用户裁决。
+
+**D30 大纲与章节摘要 — Markdown 唯一真相、摘要独立生成**
+- 决策：大纲以 Markdown 为唯一真相（`outlines` 每项目单行，含 `status`/`version`）；`#`–`####` 成层级、`#####` 并入当前章；确认时解析为 `chapters`（同名同序保留正文、新增为 `pending`、删除已 `confirmed` 章返回 409 `outline_conflict`）。
+- 摘要：评审修订后、进入 `awaiting_confirm` 前用独立轻量调用生成 ≤300 字结构化摘要（结论/决策/参数/对后续约束），存 `summary` + `summary_source_hash`；用户编辑后确认时 hash 变化则重算，失败不阻断（`summary_stale`）。
+- 来源：2026-12-31 用户裁决。
+
+**D31 每章上下文预算与摘要压缩**
+- 决策：写作输入约 12k，分块预算——系统+大纲目录 1.5k、本章标题与要点 0.3k、已确认参数（≤20 条）1.5k、前序章节摘要 3.6k、经验 0.6k、工具检索结果约 4.5k；**不含「上一章结尾原文」**；参数按本章标题/要点子串命中优先、不足 8 条补最高频、`rejected` 永不注入；检索证据不预注入（模型自行 Grep/Read）。
+- 摘要超预算：调模型二次压缩（只删减合并、不引入新事实、关键数值必须保留），结果缓存到 `chapter_rollups`；某章摘要重算则删除 `upto ≥ 该章` 的缓存；压缩后仍超则硬截断并记日志。
+- 来源：2026-12-31 用户裁决。
+
+**D32 评审轮次与失败语义**
+- 决策：每版正文只评审 1 次，自动重写 ≤2 次（评审调用 ≤3）；仍有 issues 照常交付 `awaiting_confirm` 并展示；模型异常 → `failed(model_error, retryable)`；`finished_reason=length` 自动续写 ≤2 次，仍截断则 `truncated=true`；生成中重复请求 409 `chapter_busy`，`confirmed` 章 `generate` 返回 409 `chapter_confirmed`；评审记录落 `chapter_reviews(round, issues_json, revised_md, applied)`。
+- 来源：2026-12-31 用户裁决。
+
+**D33 经验条目 — 提炼分流、去重合并与召回限流（细化 D13）**
+- 决策：每章确认后至多 1 次提炼，按动作分流（意见重写 / 直接编辑 diff / 仅 issues 提炼 review 类 / 无修改无 issues 不提炼）；字段约束 `category ∈ {preference,structure,review,param}`、content ≤120 字、`source ∈ {edit,rewrite,review,template,exemplar}`、`scope ∈ {project,global}`、`adopt_count`；归一化相同 → `adopt_count+1`；关键词重合 ≥70% 且字数差 ≤30% 时每章最多 1 次模型批量合并；召回写作取 preference/structure top-5、评审取 review top-5，注入 ≤600 字；**global 限流启用**（仅 template/exemplar/review 可入全局，且同类别项目级 <3 条时才注入全局）；模板风格锚点在大纲确认后一次性提炼 ≤5 条。
+- 来源：2026-12-31 用户裁决。
+
+**D34 参数变更联动 — 章节 stale 与复核**
+- 决策：仅当阶段为 `writing`/`completed`、被改项原为 `confirmed`/`modified` 且值/单位/名称变化时，对「`confirmed` 且正文包含该参数名或旧值」的章节置 `stale` 并写 `stale_reasons` JSON；解除路径为 regenerate 或 `POST /chapters/{cid}/recheck`，并提供批量「全部标为已复核」；`params_pending` 阶段改参数不联动。
+- 来源：2026-12-31 用户裁决。
+
+**D35 写作并发、锁与重启恢复（细化 D26）**
+- 决策：解析与写作共用同一把项目锁（`get_project_lock`）；同项目写作串行、跨项目并行；写作类端点采用「拒绝而非排队」（在途则 409），解析侧保持 M1 排队语义；重启后非终态 `writing_runs` 置 `failed(interrupted, retryable)`，`writing` 状态章节置 `failed(interrupted)` 且保留部分正文（`truncated=1`），不自动重跑。
+- 来源：2026-12-31 用户裁决。
+
 ## 被推翻 / 被修订的决策
 
 | 原决策 | 状态 | 取代者 | 原因 |
@@ -144,3 +193,4 @@
 | 内置默认模板可选 + 自由起草（D23） | 被修订 | D11 模板机制 | 用户上传历史方案成为模板主路径；内置骨架降为辅助，自由起草保留 |
 | 图片点击替换仅适用模板图片（D7 范围限定） | 被修订 | D25 图片使用范围 | 资料图片可用于正文，替换不再限于模板图片 |
 | 写作检索走 FTS5 search 工具（D9 检索通道） | 被修订 | D27 检索分工 | 写作智能体改用 AgentScope 自带 Grep/Read/Glob 做 agentic 检索；FTS5 ranked 检索保留给参数候选提取等确定性场景 |
+| 参数候选提取只走 FTS5 ranked 检索（D27 实施口径） | 被修订 | D28 参数检索通道 | agentic 文件检索对参数抽取同样可行，改为可配置并保留 `ranked` 为默认与验收基线；agentic 须配确定性锚定工具 |
