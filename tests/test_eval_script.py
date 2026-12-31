@@ -81,7 +81,7 @@ def test_conclusion_gated_on_annotation_complete(make_app):
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
@@ -106,7 +106,7 @@ def test_todo_in_expect_fields_also_skipped(make_app):
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
@@ -152,7 +152,7 @@ def test_metric_scope_short_excluded_from_ranked(make_app):
     r = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", "scripts/eval_retrieval.py",
          "--data-dir", str(app.state.settings.data_dir), "--queries", str(qfile)],
-        check=False, capture_output=True, text=True, timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", timeout=60,
         cwd=Path(__file__).resolve().parents[1],
     )
     assert r.returncode == 0, r.stderr
