@@ -95,7 +95,7 @@ import sqlite3
 
 import pytest
 
-from solution_writer.db import init_db, new_id
+from solution_writer.db import new_id
 
 
 @pytest.fixture()
@@ -295,8 +295,9 @@ def test_experiences_fts_triggers(m2):
 
 def test_migration_idempotent_on_reapply(m2):
     db, pid = m2
-    from solution_writer.db import init_db
     from pathlib import Path
+
+    from solution_writer.db import init_db
     # 对同一文件库再次 init_db（幂等）
     db2 = init_db(db._path if hasattr(db, "_path") else Path("./data/x.db"))
     assert db2.conn().execute("PRAGMA user_version").fetchone()[0] == 2
