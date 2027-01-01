@@ -6,7 +6,8 @@ from solution_writer.events import publish, subscribe, unsubscribe
 
 
 def _ctx_with_buses() -> AppContext:
-    return AppContext(db=None, settings=None, parser_provider_factory=None)
+    return AppContext(db=None, settings=None, parser_provider_factory=None,
+                      model_factory=None)
 
 
 def test_subscribers_receive_published_events():

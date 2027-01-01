@@ -10,6 +10,7 @@ import argparse
 from fastapi import FastAPI
 
 from solution_writer import __version__
+from solution_writer.agents.models import build_model
 from solution_writer.api import files as files_api
 from solution_writer.api import projects as projects_api
 from solution_writer.api.errors import install_error_handlers
@@ -19,7 +20,8 @@ from solution_writer.db import init_db
 from solution_writer.parser.mineru import MinerUProvider
 
 
-def create_app(settings: Settings | None = None, parser_provider_factory=None) -> FastAPI:
+def create_app(settings: Settings | None = None, parser_provider_factory=None,
+               model_factory=None) -> FastAPI:
     """组装 app；parser_provider_factory 供测试注入 FakeProvider（issue #5）。"""
     from contextlib import asynccontextmanager
 
@@ -44,12 +46,14 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     app.state.ctx = AppContext(
         db=db, settings=settings,
         parser_provider_factory=parser_provider_factory or (
-            lambda: MinerUProvider(settings)))
+            lambda: MinerUProvider(settings)),
+        model_factory=model_factory or (lambda purpose: build_model(settings, purpose)))
     install_error_handlers(app)
     app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
     app.include_router(
         files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
     )
+    from solution_writer.api import params as params_api
     from solution_writer.api import search as search_api
     from solution_writer.api import sse as sse_api
 
@@ -58,6 +62,9 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     )
     app.include_router(
         sse_api.router, prefix="/api/projects/{project_id}/events", tags=["sse"]
+    )
+    app.include_router(
+        params_api.router, prefix="/api/projects/{project_id}/params", tags=["params"]
     )
 
     @app.get("/health")
