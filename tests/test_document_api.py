@@ -51,10 +51,14 @@ def test_document_409_lists_titles_and_statuses(make_app):
 
 
 def test_document_empty_project_409(make_app):
+    """审查修复：无章节时提示不再说「存在未确认章节」。"""
     app, _ctx, pid, _ids = _setup(make_app, statuses=())
     r = TestClient(app).get(f"/api/projects/{pid}/document")
     assert r.status_code == 409
-    assert r.json()["error"]["code"] == "chapters_not_confirmed"
+    err = r.json()["error"]
+    assert err["code"] == "chapters_not_confirmed"
+    assert "暂无章节" in err["message"]
+    assert "存在未确认章节" not in err["message"]
 
 
 def test_document_stage_gate_and_404(make_app):

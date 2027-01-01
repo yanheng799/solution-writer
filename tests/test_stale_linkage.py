@@ -176,6 +176,18 @@ def test_patch_status_only_no_linkage(make_app):
     assert ChaptersRepo(ctx.db).get(ids[0])["status"] == "confirmed"
 
 
+@pytest.mark.parametrize("status", ["rejected", "candidate"])
+def test_patch_status_with_value_change_no_linkage(make_app, status):
+    """审查修复：同次 PATCH 置 rejected/candidate 并改值 → 不联动（§9.5）。"""
+    app, ctx, pid, ids, item = _setup(make_app)
+    r = TestClient(app).patch(f"/api/projects/{pid}/params/{item['id']}",
+                              json={"status": status, "value": "120"})
+    assert r.status_code == 200 and r.json()["status"] == status
+    row = ChaptersRepo(ctx.db).get(ids[0])
+    assert row["status"] == "confirmed"
+    assert json.loads(row["stale_reasons_json"]) == []
+
+
 def test_patch_same_value_no_linkage(make_app):
     app, ctx, pid, ids, item = _setup(make_app)
     r = TestClient(app).patch(f"/api/projects/{pid}/params/{item['id']}",

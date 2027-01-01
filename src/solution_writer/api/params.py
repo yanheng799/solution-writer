@@ -180,7 +180,10 @@ async def patch_param(project_id: str, item_id: str, body: PatchParam,
             if updated is None:
                 raise ApiError(404, "param_not_found", f"参数不存在: {item_id}")
             hits: list[dict] = []
+            # 联动还要求本次 PATCH 未把状态改为 rejected/candidate：此时参数已退出
+            # 写作注入，章节不该因它失效（§9.5「candidate/rejected 项不联动」）
             if (key_changed and item["status"] in ("confirmed", "modified")
+                    and fields.get("status") not in ("rejected", "candidate")
                     and ProjectRepo(db).get_stage(project_id)
                     in ("writing", "completed")):
                 hits = link_stale_chapters(db, project_id, item, updated)

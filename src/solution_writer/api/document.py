@@ -33,8 +33,10 @@ async def get_document(
         return rows, [r for r in rows if r["status"] != "confirmed"]
 
     rows, blocked = await asyncio.to_thread(_load)
-    if not rows or blocked:
-        detail = "、".join(f"{r['title']}({r['status']})" for r in blocked) or "无章节"
+    if not rows:
+        raise ApiError(409, "chapters_not_confirmed", "项目暂无章节，无法生成汇总")
+    if blocked:
+        detail = "、".join(f"{r['title']}({r['status']})" for r in blocked)
         raise ApiError(409, "chapters_not_confirmed", f"存在未确认章节: {detail}")
     return PlainTextResponse(assemble_document(rows),
                              media_type="text/markdown; charset=utf-8")

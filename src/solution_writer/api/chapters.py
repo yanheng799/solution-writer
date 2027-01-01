@@ -244,11 +244,10 @@ async def recheck_all_chapters(
     def _recheck_all() -> list[str]:
         conn = db.conn()
         repo = ChaptersRepo(db)
-        rows = repo.list_by_status(project_id, "stale")
-        if not rows:
-            return []
         conn.execute("BEGIN")
         try:
+            # 读取与更新同一事务快照：避免与并发参数联动的 stale 标记交错导致漏章
+            rows = repo.list_by_status(project_id, "stale")
             for r in rows:
                 repo.update(r["id"], status="confirmed", stale_reasons_json="[]")
             conn.execute("COMMIT")
