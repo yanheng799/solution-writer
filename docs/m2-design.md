@@ -313,10 +313,12 @@ GET /api/projects/{pid}/chapters/{cid}
 
 ```http
 POST /api/projects/{pid}/chapters/{cid}/generate
+{"rewrite_instruction": null, "target_chars": null}  # 均可选；rewrite_instruction 非空即「意见重写」（截断 1000 字，落 run meta_json，§12.1）；target_chars 为该章大概字数（>0，落 chapters.target_chars，§13.3）
 → 202 {"run_id": "…", "kind": "chapter", "chapter_id": "…", "status": "running"}
 ```
 
 - 门禁：`projects.stage='writing'`；章节 `status ∈ {pending, failed, awaiting_confirm, stale}`；`confirmed` → 409 `chapter_confirmed`；前序章未全部 `confirmed` → 409 `chapter_out_of_order`（D3 串行逐章）。
+- `rewrite_instruction`（2027-01-01 补充裁决）：注入写作提示词作为用户重写意见；本章确认后按 §12.1「意见重写」分流提炼（`source=rewrite`）。
 - 重新生成会删除该章既有 `chapter_reviews`，round 从 0 重新计。
 - 正文流式内容经 SSE `chapter.delta` 推送，最终以 `chapter.awaiting_confirm` / `chapter.failed` 收尾。
 
@@ -411,6 +413,7 @@ data: {"snapshot": [{"file_id": "…", "parse_status": "parsing"}],
 ### 8.2 DDL（可执行）
 
 > 交付于 `src/solution_writer/migrations/001_m2.sql`，由现有 `db.py::apply_migrations` 按文件名序应用（`user_version` 由 1 → 2）。文件内不写 PRAGMA；`ALTER TABLE` 与 `CREATE TABLE` 同一事务（已验证）。
+> 增补：`002_chapter_target_chars.sql`（2027-01-01 裁决）——`chapters.target_chars INTEGER`（可空，CHECK >0），`user_version` 2 → 3；章节级用户目标字数，见 §13.3。
 
 ```sql
 -- 001_m2.sql — M2 写作主流程表结构（docs/m2-design.md §8.2，已验证 DDL）
@@ -891,8 +894,10 @@ POST /chapters/{cid}/generate
    选择并说明依据。
 3. 与前文的衔接依赖前序章节摘要，不要重复前章内容，也不要复述其结尾段落。
 4. 表格用 Markdown 表格，参数须带单位；结构完整（概述—详述—结论/注意点）。
-5. 篇幅目标 {target_chars} 字左右（配置 SOLUTION_WRITER_CHAPTER_TARGET_CHARS，默认 3000；审查修订 I7），保持信息密度，不堆砌形容词。
+5. 篇幅目标 {target_chars} 字左右，保持信息密度，不堆砌形容词。
 ```
+
+- `target_chars` 取值（2027-01-01 裁决，覆盖审查修订 I7 的固定默认 3000；同日补充「每章可给大概字数」）：优先级 **章节级用户值 `chapters.target_chars`（generate 请求体可选传入，>0，跨重生成保留）> 显式配置 `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` > 模板中位数 > 2000**。模板中位数 = 首个 `category='template'` 且 completed 文件的 full.md 按 level-1 标题（代码围栏外）切章，各章**正文**字数（去空白，不含标题行与代码块）取中位数，clamp 到 [500, 4000]；无模板或切不出章时回退 2000。章节级列由 `002_chapter_target_chars.sql` 新增（001 已应用不可改）。
 
 ### 13.4 评审（system）
 
@@ -975,7 +980,7 @@ POST /chapters/{cid}/generate
 | `SOLUTION_WRITER_SUMMARY_MAX_TOKENS` | 否 | `512` | 摘要 / 压缩输出上限 |
 | `SOLUTION_WRITER_TEMPERATURE_WRITING` | 否 | `0.6` | 写作温度 |
 | `SOLUTION_WRITER_TEMPERATURE_OUTLINE` | 否 | `0.4` | 大纲生成温度（审查修订 Minor-4） |
-| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | `3000` | 章节篇幅目标字数（提示词 target_chars，审查修订 I7） |
+| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | 空（自动） | 章节篇幅目标字数；章节级用户值 > 本配置 > 模板各章字数中位数（clamp 500–4000）> 2000（§13.3，2027-01-01 裁决） |
 | `SOLUTION_WRITER_TEMPERATURE_REVIEW` | 否 | `0.2` | 评审 / 摘要 / 经验 / 抽取温度 |
 
 沿用 M1：`SOLUTION_WRITER_DATA_DIR`、`MINERU_API_TOKEN` 等不变。
@@ -1017,14 +1022,14 @@ POST /chapters/{cid}/generate
 5. 逐章写作流水线（组装 → 写作 → 评审/重写/续写 → 摘要）+ SSE 流式事件；
 6. 经验提炼 / 去重 / 召回 / global 限流 + 模板锚点；
 7. 参数变更 `stale` 联动 + `recheck`/`recheck-all` + `document` 汇总；
-8. `scripts/eval_params.py` + `ranked`/`agentic` A/B 跑通并回填 §9.6 数据。
+8. `scripts/eval_params.py` 可运行骨架（2027-01-01 裁决：真实 A/B 跑数与达标线回填暂缓，标注就绪后另行执行）。
 
 ## 19. 开放问题
 
 | # | 问题 | 当前处理 | 待定时间 |
 |---|------|----------|----------|
 | 1 | 大纲生成温度（未在裁决中单列） | 暂定 0.4，可按实测调整 | 动工前可覆盖 |
-| 2 | 章节目标字数与 `max_tokens` 的匹配（4096 ≈ 2500–3500 中文字，可能频繁触发续写） | 默认 4096 + 续写 ≤2 次；实测后续写频率高则调大 | 切片 4 实测后 |
+| 2 | 章节目标字数与 `max_tokens` 的匹配（4096 ≈ 2500–3500 中文字，可能频繁触发续写） | 目标字数取模板各章中位数（§13.3，2027-01-01 裁决）；默认 4096 + 续写 ≤2 次；实测后续写频率高则调大 | 切片 5 实测后 |
 | 3 | 已确认章节被编辑后，后续章节摘要未自动失效 | 仅当该章为参数变更命中时才标 `stale`；正文级联影响暂不追踪 | M3 交互完善时评估 |
 | 4 | 同项目并发上传解析与写作的 UX（解析排队、写作拒绝） | 文档化差异（§5.5），前端提示待 M3 | M3 |
 | 5 | 全局经验条目的人工清理（错误经验长期驻留） | M2 只靠 `adopt_count` 与召回排序淘汰 | M3 |
