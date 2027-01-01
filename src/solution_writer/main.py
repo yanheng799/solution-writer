@@ -29,8 +29,10 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None) -
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from solution_writer.services.ingest import reconcile_on_startup
+        from solution_writer.services.writing_recovery import reconcile_writing_on_startup
 
-        reconcile_on_startup(app.state.ctx)               # §10.3 启动对账
+        reconcile_writing_on_startup(app.state.ctx)       # §5.5：先写作恢复
+        reconcile_on_startup(app.state.ctx)               # M1 解析对账（不变）
         yield
 
     app = FastAPI(
