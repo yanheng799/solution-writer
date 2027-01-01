@@ -313,7 +313,7 @@ GET /api/projects/{pid}/chapters/{cid}
 
 ```http
 POST /api/projects/{pid}/chapters/{cid}/generate
-{"rewrite_instruction": null}         # 可选；非空即「意见重写」，截断 1000 字，落 run meta_json（§12.1）
+{"rewrite_instruction": null, "target_chars": null}  # 均可选；rewrite_instruction 非空即「意见重写」（截断 1000 字，落 run meta_json，§12.1）；target_chars 为该章大概字数（>0，落 chapters.target_chars，§13.3）
 → 202 {"run_id": "…", "kind": "chapter", "chapter_id": "…", "status": "running"}
 ```
 
@@ -413,6 +413,7 @@ data: {"snapshot": [{"file_id": "…", "parse_status": "parsing"}],
 ### 8.2 DDL（可执行）
 
 > 交付于 `src/solution_writer/migrations/001_m2.sql`，由现有 `db.py::apply_migrations` 按文件名序应用（`user_version` 由 1 → 2）。文件内不写 PRAGMA；`ALTER TABLE` 与 `CREATE TABLE` 同一事务（已验证）。
+> 增补：`002_chapter_target_chars.sql`（2027-01-01 裁决）——`chapters.target_chars INTEGER`（可空，CHECK >0），`user_version` 2 → 3；章节级用户目标字数，见 §13.3。
 
 ```sql
 -- 001_m2.sql — M2 写作主流程表结构（docs/m2-design.md §8.2，已验证 DDL）
@@ -896,7 +897,7 @@ POST /chapters/{cid}/generate
 5. 篇幅目标 {target_chars} 字左右，保持信息密度，不堆砌形容词。
 ```
 
-- `target_chars` 取值（2027-01-01 裁决，覆盖审查修订 I7 的固定默认 3000）：显式配置 `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` 优先；未配置时取模板（`category='template'` 文件解析 md）按 level-1 标题切分的各章字数（去空白）**中位数**，clamp 到 [500, 4000]；无模板或模板无法切章时回退 2000。全篇统一目标，不按章差异化。
+- `target_chars` 取值（2027-01-01 裁决，覆盖审查修订 I7 的固定默认 3000；同日补充「每章可给大概字数」）：优先级 **章节级用户值 `chapters.target_chars`（generate 请求体可选传入，>0，跨重生成保留）> 显式配置 `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` > 模板中位数 > 2000**。模板中位数 = 首个 `category='template'` 且 completed 文件的 full.md 按 level-1 标题（代码围栏外）切章，各章**正文**字数（去空白，不含标题行与代码块）取中位数，clamp 到 [500, 4000]；无模板或切不出章时回退 2000。章节级列由 `002_chapter_target_chars.sql` 新增（001 已应用不可改）。
 
 ### 13.4 评审（system）
 
@@ -979,7 +980,7 @@ POST /chapters/{cid}/generate
 | `SOLUTION_WRITER_SUMMARY_MAX_TOKENS` | 否 | `512` | 摘要 / 压缩输出上限 |
 | `SOLUTION_WRITER_TEMPERATURE_WRITING` | 否 | `0.6` | 写作温度 |
 | `SOLUTION_WRITER_TEMPERATURE_OUTLINE` | 否 | `0.4` | 大纲生成温度（审查修订 Minor-4） |
-| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | 空（自动） | 章节篇幅目标字数；空 = 模板各章字数中位数（clamp 500–4000），无模板回退 2000（§13.3，2027-01-01 裁决） |
+| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | 空（自动） | 章节篇幅目标字数；章节级用户值 > 本配置 > 模板各章字数中位数（clamp 500–4000）> 2000（§13.3，2027-01-01 裁决） |
 | `SOLUTION_WRITER_TEMPERATURE_REVIEW` | 否 | `0.2` | 评审 / 摘要 / 经验 / 抽取温度 |
 
 沿用 M1：`SOLUTION_WRITER_DATA_DIR`、`MINERU_API_TOKEN` 等不变。
