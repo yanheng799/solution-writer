@@ -66,7 +66,9 @@ def test_accept_sets_writing_clears_reviews_and_stores_meta(make_app):
     ctx, pid, ids = _setup(make_app, fake)
     repo = ChaptersRepo(ctx.db)
     repo.add_review(ids[0], 0, "[]", "旧稿")
-    repo.update(ids[0], error_code="model_error", error_message="旧错误", truncated=1)
+    repo.update(ids[0], error_code="model_error", error_message="旧错误", truncated=1,
+                review_issues_json='[{"severity":"high"}]',
+                summary="旧摘要", summary_source_hash="old")
     accepted = _accept(ctx, pid, ids[0], target_chars=1234,
                        rewrite_instruction="压缩篇幅")
     run = accepted["run"]
@@ -76,6 +78,8 @@ def test_accept_sets_writing_clears_reviews_and_stores_meta(make_app):
     assert row["status"] == "writing" and row["target_chars"] == 1234
     assert row["error_code"] is None and row["truncated"] == 0
     assert repo.list_reviews(ids[0]) == []
+    assert row["review_issues_json"] == "[]"           # 列表派生字段与 reviews 同步
+    assert row["summary"] == "" and row["summary_source_hash"] is None
     assert accepted["stage_changed"] is False
 
 
@@ -217,6 +221,35 @@ def test_pipeline_model_failure_writes_back_partial(make_app):
     assert events[-1] == ("chapter.failed", {"chapter_id": ids[0],
                                              "error_code": "model_error",
                                              "retryable": True})
+
+
+def test_pipeline_stream_failure_writes_back_streamed_text(make_app):
+    # §11.1：流式过程中断 → 已推送的增量写回 content_md（不是空正文）
+    from agentscope.message import TextBlock
+
+    async def broken():
+        yield ChatResponse(content=[TextBlock(type="text", text="半截正文", id="t1")],
+                           is_last=False)
+        raise RuntimeError("connection lost")
+
+    fake = FakeModel(script=[broken()])
+    ctx, pid, ids = _setup(make_app, fake)
+    _run_pipeline(ctx, pid, ids[0])
+    row = ChaptersRepo(ctx.db).get(ids[0])
+    assert row["status"] == "failed" and row["error_code"] == "model_error"
+    assert row["content_md"] == "半截正文"
+
+
+def test_pipeline_truncates_long_outline_note(make_app):
+    # §11.2：本章要点按 300 字截断后进入提示词与评审输入
+    fake = FakeModel(script=[_resp("正文"), _resp('{"issues":[]}'), _resp("摘要")])
+    ctx, pid, ids = _setup(make_app, fake)
+    ChaptersRepo(ctx.db).update(ids[0], outline_note="长" * 400)
+    _run_pipeline(ctx, pid, ids[0])
+    prompt_text = str(fake.calls[0]["messages"])
+    review_text = str(fake.calls[1]["messages"])
+    assert "长" * 300 in prompt_text and "长" * 301 not in prompt_text
+    assert "长" * 300 in review_text and "长" * 301 not in review_text
 
 
 def test_pipeline_summary_failure_marks_stale_not_blocked(make_app):

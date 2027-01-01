@@ -187,8 +187,9 @@ def accept_chapter_generate(db, project_id: str, chapter_id: str,
                             rewrite_instruction: str | None = None) -> dict | None:
     """受理单事务（§5.5 拒绝而非排队）：查在途 → 建 run → 章置 writing。
 
-    同事务删既有 reviews（round 从 0 重计）、清错误/truncated、可选落
-    target_chars；completed 阶段受理 → writing（§5.1 C1）。在途 → None。
+    同事务删既有 reviews（round 从 0 重计）、清错误/truncated/上一轮评审问题
+    与摘要（避免列表派生字段与 chapter_reviews 冲突）、可选落 target_chars；
+    completed 阶段受理 → writing（§5.1 C1）。在途 → None。
     调用方经一次 asyncio.to_thread 进入；返回 {"run", "stage_changed"}。
     """
     conn = db.conn()
@@ -204,7 +205,8 @@ def accept_chapter_generate(db, project_id: str, chapter_id: str,
                                                ensure_ascii=False))
         chapters = ChaptersRepo(db)
         fields = {"status": "writing", "error_code": None, "error_message": None,
-                  "truncated": 0}
+                  "truncated": 0, "review_issues_json": "[]",
+                  "summary": "", "summary_source_hash": None}
         if target_chars is not None:
             fields["target_chars"] = target_chars
         chapters.update(chapter_id, **fields)
@@ -229,8 +231,12 @@ _REWRITE_INSTRUCTION = ("请重写本章正文。只修问题、保持结构，�
 
 
 async def _one_stream(ctx: AppContext, project_id: str, chapter_id: str,
-                      agent, user_text: str) -> tuple[str, bool]:
-    """一次流式写作调用：delta 累积 + SSE 推送；返回 (全文, 是否 length 截断)。"""
+                      agent, user_text: str,
+                      streamed: list[str] | None = None) -> tuple[str, bool]:
+    """一次流式写作调用：delta 累积 + SSE 推送；返回 (全文, 是否 length 截断)。
+
+    `streamed` 为调用方共享的增量缓冲（异常中断时写回已生成正文，§11.1）。
+    """
     from agentscope.event import ReplyFinishedReason, TextBlockDeltaEvent
     from agentscope.message import Msg
 
@@ -242,6 +248,8 @@ async def _one_stream(ctx: AppContext, project_id: str, chapter_id: str,
             yield_final_msg=True):
         if isinstance(ev, TextBlockDeltaEvent):
             parts.append(ev.delta)
+            if streamed is not None:
+                streamed.append(ev.delta)
             publish(ctx, project_id, "chapter.delta",
                     {"chapter_id": chapter_id, "delta": ev.delta})
         elif isinstance(ev, Msg):
@@ -251,15 +259,26 @@ async def _one_stream(ctx: AppContext, project_id: str, chapter_id: str,
 
 async def _write_with_continuations(ctx: AppContext, project_id: str, chapter_id: str,
                                     agent, user_text: str, title: str,
-                                    max_continuations: int) -> tuple[str, bool, int]:
-    """§11.6：length → 续写 ≤max 次（剥离重复标题行）；仍 length → truncated。"""
-    text, truncated = await _one_stream(ctx, project_id, chapter_id, agent, user_text)
+                                    max_continuations: int,
+                                    streamed: list[str] | None = None
+                                    ) -> tuple[str, bool, int]:
+    """§11.6：length → 续写 ≤max 次（剥离重复标题行）；仍 length → truncated。
+
+    `streamed` 每轮写作从零累积、成功收尾即清空：异常时其中留存的正是本轮
+    已生成（但未清洗）的正文，供失败路径写回。
+    """
+    if streamed is not None:
+        streamed.clear()
+    text, truncated = await _one_stream(ctx, project_id, chapter_id, agent, user_text,
+                                        streamed)
     continuations = 0
     while truncated and continuations < max_continuations:
         more, truncated = await _one_stream(ctx, project_id, chapter_id, agent,
-                                            _CONTINUE_INSTRUCTION)
+                                            _CONTINUE_INSTRUCTION, streamed)
         text += strip_repeated_heading(more, title)
         continuations += 1
+    if streamed is not None:
+        streamed.clear()
     return text, truncated, continuations
 
 
@@ -284,10 +303,13 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
     except ValueError:
         instruction = None
     partial = ""
+    streamed: list[str] = []      # 当前轮已流出但未清洗的正文（异常写回用，§11.1）
 
     def _fail(code: str, message: str) -> None:
-        if partial:
-            chapters.update(chapter_id, content_md=partial)
+        # 优先写回当前轮已流出的增量（用户已看到的内容），否则上一份完整稿
+        text = "".join(streamed) or partial
+        if text:
+            chapters.update(chapter_id, content_md=text)
         chapters.update(chapter_id, status="failed", error_code=code,
                         error_message=message)
         runs.mark_finished(run_id, "failed", error_code=code, error_message=message,
@@ -309,7 +331,7 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                 project_name=project["name"] if project else "",
                 order_index=chapter["order_index"], total=total,
                 level=chapter["level"], title=chapter["title"],
-                outline_note=chapter.get("outline_note", ""),
+                outline_note=blocks["outline_note"],
                 outline_toc=blocks["outline_toc"], params_block=blocks["params_block"],
                 summaries=blocks["summaries"],
                 experience_block=blocks["experience_block"],
@@ -325,7 +347,7 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
             agent = Agent(name="writer", system_prompt=prompt, model=model, toolkit=tk)
             content, truncated, continuations = await _write_with_continuations(
                 ctx, project_id, chapter_id, agent, "请撰写本章正文。",
-                chapter["title"], settings.max_continuations)
+                chapter["title"], settings.max_continuations, streamed)
             partial = content
 
             review_tk = await build_project_toolkit(files_dir)
@@ -348,7 +370,7 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                 reply = await reviewer.reply(Msg(
                     name="user", role="user",
                     content=[{"type": "text", "text": build_review_input(
-                        chapter["title"], chapter.get("outline_note", ""), content,
+                        chapter["title"], blocks["outline_note"], content,
                         blocks["params_block"], "", blocks["summaries"])}]))
                 ok, issues = parse_review_issues(reply.get_text_content() or "")
                 review = await asyncio.to_thread(
@@ -367,7 +389,7 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                     _REWRITE_INSTRUCTION.format(
                         content_md=content,
                         issues_json=json.dumps(issues, ensure_ascii=False)),
-                    chapter["title"], settings.max_continuations)
+                    chapter["title"], settings.max_continuations, streamed)
                 partial = content
                 truncated = truncated or r_truncated
                 continuations += r_conts
@@ -392,7 +414,8 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                     {"chapter_id": chapter_id, "order_index": chapter["order_index"],
                      "issues": last_issues, "truncated": bool(truncated),
                      "summary_stale": summary_stale})
-        except sqlite3.Error as e:
-            _fail("internal_error", str(e) or type(e).__name__)
+        except sqlite3.Error as e:              # 章节 error_code 收敛到 §5.6 取值集合
+            logger.error("章节 %s 数据库异常: %s", chapter_id, e)
+            _fail("model_error", str(e) or type(e).__name__)
         except Exception as e:  # noqa: BLE001 — 模型/工具异常统一 model_error
             _fail("model_error", str(e) or type(e).__name__)

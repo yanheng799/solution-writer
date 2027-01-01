@@ -42,9 +42,10 @@ def _require_project(db: Database, project_id: str) -> None:
         raise ApiError(404, "project_not_found", f"项目不存在: {project_id}")
 
 
-def _require_chapter(db: Database, chapter_id: str) -> dict:
+def _require_chapter(db: Database, project_id: str, chapter_id: str) -> dict:
+    """取章并校验归属项目（跨项目按 404，与 params 端点同型）。"""
     row = ChaptersRepo(db).get(chapter_id)
-    if row is None:
+    if row is None or row["project_id"] != project_id:
         raise ApiError(404, "chapter_not_found", f"章节不存在: {chapter_id}")
     return row
 
@@ -70,7 +71,7 @@ async def list_chapters(project_id: str,
 async def get_chapter(project_id: str, chapter_id: str,
                       db: Annotated[Database, Depends(get_db)]) -> dict:
     _require_project(db, project_id)
-    row = await asyncio.to_thread(_require_chapter, db, chapter_id)
+    row = await asyncio.to_thread(_require_chapter, db, project_id, chapter_id)
     reviews = await asyncio.to_thread(ChaptersRepo(db).list_reviews, chapter_id)
     return chapter_detail(row, reviews)
 
@@ -90,7 +91,7 @@ async def generate_chapter(
     body = body or GenerateChapter()
     if body.target_chars is not None and body.target_chars <= 0:
         raise ApiError(422, "validation_error", "target_chars 必须为正整数")
-    chapter = await asyncio.to_thread(_require_chapter, db, chapter_id)
+    chapter = await asyncio.to_thread(_require_chapter, db, project_id, chapter_id)
     if chapter["status"] == "confirmed":
         raise ApiError(409, "chapter_confirmed", "已确认章节不能重新生成")
     if chapter["status"] not in _GENERATABLE:
@@ -133,7 +134,7 @@ async def confirm_chapter(
     _require_project(db, project_id)
     ensure_stage(ctx, project_id, {"writing", "completed"})
     body = body or ConfirmChapter()
-    chapter = await asyncio.to_thread(_require_chapter, db, chapter_id)
+    chapter = await asyncio.to_thread(_require_chapter, db, project_id, chapter_id)
     if chapter["status"] == "writing":
         raise ApiError(409, "chapter_busy", "章节生成在途，不能确认")
     if chapter["status"] not in _CONFIRMABLE:
@@ -164,15 +165,17 @@ async def confirm_chapter(
     row = await asyncio.to_thread(_confirm)
     summary_regenerated = False
     if edited:
-        await regenerate_summary(ctx, row)     # 失败保旧值 → summary_stale 派生
-        summary_regenerated = True
+        # 重算失败 → summary 保旧值（summary_stale 派生），不阻断确认
+        summary_stale = await regenerate_summary(ctx, row)
+        summary_regenerated = not summary_stale
         row = await asyncio.to_thread(ChaptersRepo(db).get, chapter_id)
 
     def _stage_after() -> bool:
         repo = ProjectRepo(db)
         counts = ChaptersRepo(db).counts(project_id)
         if counts["chapters_total"] > 0 and \
-                counts["chapters_confirmed"] == counts["chapters_total"]:
+                counts["chapters_confirmed"] == counts["chapters_total"] and \
+                repo.get_stage(project_id) != "completed":
             repo.set_stage(project_id, "completed")
             return True
         return False

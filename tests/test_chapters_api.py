@@ -198,3 +198,46 @@ def test_confirm_status_gates_and_busy(make_app):
     r3 = TestClient(app2).post(f"/api/projects/{pid2}/chapters/{ids2[0]}/confirm")
     assert r3.status_code == 409
     assert r3.json()["error"]["code"] == "project_busy"
+
+
+# ------------------------------------------------------------ 归属 / 摘要 / 阶段
+
+
+def test_chapter_endpoints_check_project_ownership(make_app):
+    # 跨项目 chapter_id → 404，且不触碰章节状态
+    app, ctx, _pid, ids = _setup(make_app)
+    other = ProjectRepo(ctx.db).create("Q")["id"]
+    ProjectRepo(ctx.db).set_stage(other, "writing")
+    client = TestClient(app)
+    r = client.get(f"/api/projects/{other}/chapters/{ids[0]}")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "chapter_not_found"
+    assert client.post(f"/api/projects/{other}/chapters/{ids[0]}/generate"
+                       ).status_code == 404
+    assert client.post(f"/api/projects/{other}/chapters/{ids[0]}/confirm"
+                       ).status_code == 404
+    assert ChaptersRepo(ctx.db).get(ids[0])["status"] == "pending"
+
+
+def test_confirm_summary_failure_reports_not_regenerated(make_app):
+    fake = FakeModel(script=[RuntimeError("summary down")])
+    app, ctx, pid, ids = _setup(make_app, fake)
+    ChaptersRepo(ctx.db).update(ids[0], content_md="旧正文", status="awaiting_confirm")
+    r = TestClient(app).post(f"/api/projects/{pid}/chapters/{ids[0]}/confirm",
+                             json={"content_md": "新正文"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["summary_regenerated"] is False
+    assert body["chapter"]["summary_stale"] is True
+
+
+def test_confirm_no_duplicate_project_stage_event(make_app):
+    app, ctx, pid, ids = _setup(make_app, stage="completed", n=1)
+    ChaptersRepo(ctx.db).update(ids[0], content_md="正文", status="confirmed")
+    q = subscribe(ctx, pid)
+    r = TestClient(app).post(f"/api/projects/{pid}/chapters/{ids[0]}/confirm")
+    assert r.status_code == 200
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    unsubscribe(ctx, pid, q)
+    assert [e for e, _ in events] == ["chapter.confirmed"]   # 阶段已是 completed → 不再推

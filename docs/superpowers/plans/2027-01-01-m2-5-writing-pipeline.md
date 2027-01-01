@@ -10,13 +10,13 @@
 
 - generate 门禁：stage ∈ {writing, completed}（C1）；章节 status ∈ {pending, failed, awaiting_confirm, stale}；confirmed → 409 `chapter_confirmed`；前序章未全 confirmed → 409 `chapter_out_of_order`；在途 → 409 `chapter_busy`；解析在途（lock.locked）→ 409 `project_busy`；key 缺失 → 503 `model_unavailable`。
 - confirm 门禁：stage ∈ {writing, completed}；status ∈ {awaiting_confirm, stale, confirmed}；writing → 409 `chapter_busy`；pending/failed → 409 `chapter_not_confirmable`（设计未列码，本切片补充，PR 说明标注）；项目重任务在途 → 409 `project_busy`（与 outline confirm 同型）。
-- 受理原子性：`accept_chapter_generate` 单事务（查在途 run + 建 run + 章置 writing + 删 reviews + 清错误/truncated + 可选 target_chars + completed→writing 迁移）；端点同步预检 lock.locked() 后一次 to_thread 进入，无中间 await 点（§5.5 实现口径）。
+- 受理原子性：`accept_chapter_generate` 单事务（查在途 run + 建 run + 章置 writing + 删 reviews + 清错误/truncated + 清上一轮 `review_issues_json`/摘要 + 可选 target_chars + completed→writing 迁移）；端点同步预检 lock.locked() 后一次 to_thread 进入，无中间 await 点（§5.5 实现口径）。
 - 续写/重写均走流式写作调用，delta 一律推 `chapter.delta`；续写 ≤ max_continuations，仍 length → truncated=1；重写 ≤ max_rewrites，评审 ≤ max_rewrites+1 轮。
 - 评审 JSON 解析失败 → 1 条 medium/structure「评审输出不可解析」issue，停止重写（不重试评审）。
 - 每轮 chapter_reviews.revised_md = 该轮定稿正文；applied=1 表示该轮之后执行了重写（repo 新增 mark_review_applied）。
 - 最后一轮 issues_json 写 chapters.review_issues_json；有 issues 不阻断交付。
 - 摘要：流水线末尾 regenerate_summary（切片 4），失败 summary_stale=true 不阻断。
-- 失败：部分正文写回 content_md；sqlite3.Error → internal_error，其余 → model_error（retryable=true）；run failed + chapter.failed SSE。
+- 失败：部分正文写回 content_md（含流式中断时已推送的增量）；异常统一 `model_error`（retryable=true，章节 error_code 收敛到 §5.6 取值集合，sqlite3.Error 额外记 error 日志）；run failed + chapter.failed SSE。
 - word_count = 去空白字符数（与模板字数同口径）；summary_stale = 有正文且 sha256(content_md) != summary_source_hash。
 - connected 载荷新增 project 键：{stage, running:{run_id,kind,chapter_id}|null, counts:{chapters_total,chapters_confirmed}}；既有断言同步更新。
 - rewrite_instruction 截断 1000 字落 run meta_json（终态 meta 保留该键，供切片 6 提炼）；target_chars >0 落 chapters.target_chars（跨重生成保留），≤0 → 422 validation_error。
