@@ -231,26 +231,48 @@ async def store_experiences(ctx: AppContext, project_id: str, items: list[dict],
             logger.warning("经验合并调用失败，全部按新增入库: %s", e)
 
     def _apply() -> tuple[int, int]:
+        conn = ctx.db.conn()
         repo = ExperiencesRepo(ctx.db)
-        for eid in bumps:
-            repo.bump_adopt(eid)
-        merged = 0
-        final_news = list(news)
-        for eid, g in groups.items():
-            if eid in merged_out:
-                repo.merge_into(eid, merged_out[eid], len(g["items"]))
-                merged += 1
-            else:
-                final_news.extend(g["items"])
-        for idx, item in enumerate(final_news):
-            row = repo.insert(
-                scope=item["scope"], category=item["category"],
-                content=item["content"], source=source,
-                project_id=project_id if item["scope"] == "project" else None,
-                source_chapter_id=chapter_id)
-            for _ in range(extra.get(idx, 0)):
-                repo.bump_adopt(row["id"])
-        return len(final_news), merged
+        # 多语句同事务（仓库约定：repo 不自带事务）；IMMEDIATE 先取写锁，
+        # 使并发提炼在本事务内看到彼此的已提交插入（审查修复 C3）。
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for eid in bumps:
+                repo.bump_adopt(eid)
+            merged = 0
+            final_news = list(news)
+            for eid, g in groups.items():
+                if eid in merged_out:
+                    repo.merge_into(eid, merged_out[eid], len(g["items"]))
+                    merged += 1
+                else:
+                    final_news.extend(g["items"])
+            # 分类到落地之间可能已有并发提炼插入相同条目 → 写库时重新判定一次
+            norms = [(e["id"], normalize_content(e["content"]))
+                     for e in repo.list_for_dedup(project_id)]
+            created = 0
+            for idx, item in enumerate(final_news):
+                norm = normalize_content(item["content"])
+                hit = next((eid for eid, n in norms if n == norm), None)
+                if hit is not None:                    # 并发提炼已插入 → 采纳而非重复新增
+                    for _ in range(1 + extra.get(idx, 0)):
+                        repo.bump_adopt(hit)
+                    continue
+                row = repo.insert(
+                    scope=item["scope"], category=item["category"],
+                    content=item["content"], source=source,
+                    project_id=project_id if item["scope"] == "project" else None,
+                    source_chapter_id=chapter_id)
+                norms.append((row["id"], norm))
+                created += 1
+                for _ in range(extra.get(idx, 0)):
+                    repo.bump_adopt(row["id"])
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        return created, merged
 
     return await asyncio.to_thread(_apply)
 
@@ -305,49 +327,58 @@ _REWRITE_EXCERPT = 800
 def trigger_chapter_distill(ctx: AppContext, project_id: str, chapter: dict,
                             edited_old_content: str | None = None) -> dict | None:
     """§12.1 动作分流（裁决 2：edit > rewrite > review）；建 experience run
-    （轻任务，不查在途不占锁）。无动作 / 缺 key → None。调用方经 to_thread 进入。"""
+    （轻任务，不查在途不占锁）。无动作 / 缺 key → None。调用方经 to_thread 进入。
+
+    提炼是可选增强：建 run 阶段的任何失败只记日志并返回 None，不影响已提交的确认
+    （§11.7；审查修复 C1）。"""
     if not ctx.settings.dashscope_api_key:
         return None
-    title = chapter["title"]
-    content = chapter.get("content_md") or ""
-    if edited_old_content is not None:
-        action, source = "edit", "edit"
-        cats = ["preference", "structure"]
-        body = edit_diff(edited_old_content, content)
-    else:
-        last = RunsRepo(ctx.db).latest_succeeded_for_chapter(project_id, chapter["id"])
-        instruction = None
-        if last:
-            try:
-                instruction = json.loads(last["meta_json"]).get("rewrite_instruction")
-            except ValueError:
-                instruction = None
-        if instruction:
-            action, source = "rewrite", "rewrite"
+    try:
+        title = chapter["title"]
+        content = chapter.get("content_md") or ""
+        if edited_old_content is not None:
+            action, source = "edit", "edit"
             cats = ["preference", "structure"]
-            reviews = ChaptersRepo(ctx.db).list_reviews(chapter["id"])
-            before = reviews[0]["revised_md"] if reviews else ""
-            body = (f"重写指令：{instruction}\n\n"
-                    f"重写前正文（节选）：\n{before[:_REWRITE_EXCERPT]}\n\n"
-                    f"重写后正文（节选）：\n{content[:_REWRITE_EXCERPT]}")
+            body = edit_diff(edited_old_content, content)
         else:
-            try:
-                issues = json.loads(chapter.get("review_issues_json") or "[]")
-            except ValueError:
-                issues = []
-            if not issues:
-                return None
-            action, source = "review", "review"
-            cats = ["review"]
-            slim = [{k: i.get(k) for k in ("type", "severity", "suggestion")}
-                    for i in issues if isinstance(i, dict)]
-            body = "评审问题：\n" + json.dumps(slim, ensure_ascii=False)
-    meta = {"action": action, "title": title, "body": body,
-            "allowed_categories": cats, "source": source,
-            "chapter_id": chapter["id"], "max_items": 3}
-    return RunsRepo(ctx.db).create(project_id, "experience",
-                                   chapter_id=chapter["id"],
-                                   meta_json=json.dumps(meta, ensure_ascii=False))
+            last = RunsRepo(ctx.db).latest_succeeded_for_chapter(project_id,
+                                                                chapter["id"])
+            instruction = None
+            if last:
+                try:
+                    instruction = json.loads(last["meta_json"]).get("rewrite_instruction")
+                except ValueError:
+                    instruction = None
+            if instruction:
+                action, source = "rewrite", "rewrite"
+                cats = ["preference", "structure"]
+                reviews = ChaptersRepo(ctx.db).list_reviews(chapter["id"])
+                before = reviews[0]["revised_md"] if reviews else ""
+                body = (f"重写指令：{instruction}\n\n"
+                        f"重写前正文（节选）：\n{before[:_REWRITE_EXCERPT]}\n\n"
+                        f"重写后正文（节选）：\n{content[:_REWRITE_EXCERPT]}")
+            else:
+                try:
+                    issues = json.loads(chapter.get("review_issues_json") or "[]")
+                except ValueError:
+                    issues = []
+                if not issues:
+                    return None
+                action, source = "review", "review"
+                cats = ["review"]
+                slim = [{k: i.get(k) for k in ("type", "severity", "suggestion")}
+                        for i in issues if isinstance(i, dict)]
+                body = "评审问题：\n" + json.dumps(slim, ensure_ascii=False)
+        meta = {"action": action, "title": title, "body": body,
+                "allowed_categories": cats, "source": source,
+                "chapter_id": chapter["id"], "max_items": 3}
+        return RunsRepo(ctx.db).create(project_id, "experience",
+                                       chapter_id=chapter["id"],
+                                       meta_json=json.dumps(meta, ensure_ascii=False))
+    except Exception as e:  # noqa: BLE001 — 提炼失败不影响确认（§11.7）
+        logger.warning("经验提炼触发失败 project=%s chapter=%s: %s",
+                       project_id, chapter.get("id"), e)
+        return None
 
 
 _TEMPLATE_EXCERPT = 4000
@@ -355,28 +386,36 @@ _TEMPLATE_EXCERPT = 4000
 
 def trigger_template_anchors(ctx: AppContext, project_id: str) -> dict | None:
     """§12.1 模板风格锚点：大纲确认后一次性（裁决 8）；已有 template 条目 /
-    无已完成模板 / 缺 key → None。调用方经 to_thread 进入。"""
+    无已完成模板 / 缺 key → None。调用方经 to_thread 进入。
+
+    模板文件不可读或非 UTF-8 时跳到下一个模板；任何异常只记日志并返回 None，
+    不影响已提交的大纲确认（§11.7；审查修复 C1）。"""
     if not ctx.settings.dashscope_api_key:
         return None
-    if any(e["source"] == "template"
-           for e in ExperiencesRepo(ctx.db).list_by_project(project_id)):
+    try:
+        if any(e["source"] == "template"
+               for e in ExperiencesRepo(ctx.db).list_by_project(project_id)):
+            return None
+        md = None
+        for f in FileRepo(ctx.db).list_by_project(project_id):
+            if f["category"] != "template" or f["parse_status"] != "completed" \
+                    or not f["markdown_path"]:
+                continue
+            try:
+                md = Path(f["markdown_path"]).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                logger.warning("模板 %s 读取失败，跳过: %s", f["id"], e)
+                continue
+            break
+        if md is None:
+            return None
+        project = ProjectRepo(ctx.db).get(project_id)
+        meta = {"action": "template", "title": project["name"] if project else "",
+                "body": "模板风格节选：\n" + md[:_TEMPLATE_EXCERPT],
+                "allowed_categories": ["preference"], "source": "template",
+                "chapter_id": None, "max_items": 5}
+        return RunsRepo(ctx.db).create(project_id, "experience",
+                                       meta_json=json.dumps(meta, ensure_ascii=False))
+    except Exception as e:  # noqa: BLE001 — 提炼失败不影响确认（§11.7）
+        logger.warning("模板锚点触发失败 project=%s: %s", project_id, e)
         return None
-    md = None
-    for f in FileRepo(ctx.db).list_by_project(project_id):
-        if f["category"] != "template" or f["parse_status"] != "completed" \
-                or not f["markdown_path"]:
-            continue
-        try:
-            md = Path(f["markdown_path"]).read_text(encoding="utf-8")
-        except OSError:
-            continue
-        break
-    if md is None:
-        return None
-    project = ProjectRepo(ctx.db).get(project_id)
-    meta = {"action": "template", "title": project["name"] if project else "",
-            "body": "模板风格节选：\n" + md[:_TEMPLATE_EXCERPT],
-            "allowed_categories": ["preference"], "source": "template",
-            "chapter_id": None, "max_items": 5}
-    return RunsRepo(ctx.db).create(project_id, "experience",
-                                   meta_json=json.dumps(meta, ensure_ascii=False))

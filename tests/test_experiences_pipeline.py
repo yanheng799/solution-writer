@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import pytest
 from agentscope.message import TextBlock
 from agentscope.model._model_response import ChatResponse
 
@@ -105,6 +106,52 @@ def test_store_new_and_intra_batch_dedup(make_app):
     by_content = {r["content"]: r for r in rows}
     assert by_content["图片须有编号"]["adopt_count"] == 2
     assert by_content["小节须有结论"]["scope"] == "global"
+
+
+def test_store_write_time_recheck_dedups_concurrent_insert(make_app, monkeypatch):
+    """并发提炼：分类快照没看到、落地前已被别的 run 插入 → 写库时再判一次，改为 adopt+1。"""
+    ctx, pid = _setup(make_app)
+    repo = ExperiencesRepo(ctx.db)
+    target = repo.insert(scope="project", category="preference",
+                         content="表格须显式标注单位", source="edit", project_id=pid)
+    calls = {"n": 0}
+
+    def fake_list(self, project_id):                     # 首次=分类快照，其后=并发 run 已插入
+        calls["n"] += 1
+        return [] if calls["n"] == 1 else [repo.get(target["id"])]
+
+    monkeypatch.setattr(ExperiencesRepo, "list_for_dedup", fake_list)
+    created, merged = asyncio.run(store_experiences(
+        ctx, pid, [{"category": "preference", "content": "表格须显式标注单位",
+                    "scope": "project"}], source="edit"))
+    assert (created, merged) == (0, 0)                   # 不再重复插入
+    assert repo.get(target["id"])["adopt_count"] == 2    # 改为采纳 +1
+    assert len(repo.list_by_project(pid)) == 1
+
+
+def test_store_failure_rolls_back_all_writes(make_app, monkeypatch):
+    """落库多语句同一事务：中途失败不得留下已提交的部分写入。"""
+    ctx, pid = _setup(make_app)
+    repo = ExperiencesRepo(ctx.db)
+    repo.insert(scope="project", category="preference", content="既有条目甲",
+                source="edit", project_id=pid)
+    real_insert = ExperiencesRepo.insert
+    state = {"n": 0}
+
+    def flaky_insert(self, **kwargs):
+        state["n"] += 1
+        if state["n"] == 2:
+            raise RuntimeError("写入失败")
+        return real_insert(self, **kwargs)
+
+    monkeypatch.setattr(ExperiencesRepo, "insert", flaky_insert)
+    with pytest.raises(RuntimeError):
+        asyncio.run(store_experiences(
+            ctx, pid, [
+                {"category": "preference", "content": "图片须有编号", "scope": "project"},
+                {"category": "structure", "content": "小节须有结论", "scope": "project"},
+            ], source="review"))
+    assert [r["content"] for r in repo.list_by_project(pid)] == ["既有条目甲"]
 
 
 # ── run_experience_distill ────────────────────────────
@@ -248,3 +295,15 @@ def test_template_distill_forces_project_cap5(make_app, tmp_path):
     rows = ExperiencesRepo(ctx.db).list_by_project(pid)
     assert len(rows) == 5                                # ≤5 条
     assert all(r["scope"] == "project" and r["source"] == "template" for r in rows)
+
+
+def test_template_anchors_skips_bad_encoding(make_app, tmp_path):
+    """模板 md 非 UTF-8：解码失败不得冒泡（提炼失败不影响确认）。"""
+    ctx, pid = _setup(make_app)
+    dest = tmp_path / "bad.md"
+    dest.write_bytes(b"\xff\xfe\x00bad")
+    FileRepo(ctx.db).create(file_id="tpl", project_id=pid, category="template",
+                            original_filename="bad.docx", stored_path=str(dest),
+                            file_size=5, mime_type="application/msword")
+    FileRepo(ctx.db).update("tpl", parse_status="completed", markdown_path=str(dest))
+    assert trigger_template_anchors(ctx, pid) is None    # 跳过而非抛出

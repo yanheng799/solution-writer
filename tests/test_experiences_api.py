@@ -168,3 +168,45 @@ def test_outline_confirm_triggers_template_anchors_once(make_app, tmp_path):
     assert r.status_code == 200
     assert len(ExperiencesRepo(ctx.db).list_by_project(pid)) == 1
     assert len(fake.calls) == 1
+
+
+def test_outline_confirm_survives_bad_template_encoding(make_app, tmp_path):
+    """模板 md 非 UTF-8：确认仍 200，且 outline.confirmed 事件照常发出。"""
+    app, ctx, pid, _ids = _setup(make_app, FakeModel(script=[]),
+                                 stage="outline_pending", n=0)
+    dest = tmp_path / "bad.md"
+    dest.write_bytes(b"\xff\xfe\x00bad")
+    FileRepo(ctx.db).create(file_id="tpl", project_id=pid, category="template",
+                            original_filename="bad.docx", stored_path=str(dest),
+                            file_size=5, mime_type="application/msword")
+    FileRepo(ctx.db).update("tpl", parse_status="completed", markdown_path=str(dest))
+    OutlinesRepo(ctx.db).upsert(pid, "# 章1\n要点", "draft", 1)
+    q = subscribe(ctx, pid)
+    r = TestClient(app).post(f"/api/projects/{pid}/outline/confirm")
+    assert r.status_code == 200
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    unsubscribe(ctx, pid, q)
+    assert any(e == "outline.confirmed" for e, _ in events)
+
+
+def test_confirm_survives_distill_trigger_failure(make_app, monkeypatch):
+    """提炼触发建 run 失败：确认仍 200（experience_run_id 为 null），事件不丢。"""
+    fake = FakeModel(script=[_resp("结论：新摘要")])
+    app, ctx, pid, ids = _setup(make_app, fake)
+    ChaptersRepo(ctx.db).update(ids[0], content_md="旧正文", status="awaiting_confirm")
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("建 run 失败")
+
+    monkeypatch.setattr(RunsRepo, "create", boom)
+    q = subscribe(ctx, pid)
+    r = TestClient(app).post(f"/api/projects/{pid}/chapters/{ids[0]}/confirm",
+                             json={"content_md": "新正文"})
+    assert r.status_code == 200 and r.json()["experience_run_id"] is None
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    unsubscribe(ctx, pid, q)
+    assert any(e == "chapter.confirmed" for e, _ in events)
