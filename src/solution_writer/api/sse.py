@@ -24,8 +24,10 @@ from solution_writer.app_context import AppContext
 from solution_writer.db import Database
 from solution_writer.domain.models import BUSY_STATUSES
 from solution_writer.events import subscribe, unsubscribe
+from solution_writer.repositories.chapters import ChaptersRepo
 from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.projects import ProjectRepo
+from solution_writer.repositories.runs import RunsRepo
 
 router = APIRouter()
 
@@ -46,7 +48,18 @@ async def event_frames(ctx: AppContext, project_id: str,
         rows = await asyncio.to_thread(FileRepo(db).list_by_project, project_id)
         snapshot = [{"file_id": r["id"], "parse_status": r["parse_status"]}
                     for r in rows if r["parse_status"] in BUSY_STATUSES]
-        yield _frame("connected", {"snapshot": snapshot}, seq)
+        # M2-5（§7）：connected 向后兼容扩展 project 键（stage/在途 run/章节计数）
+        project_row = await asyncio.to_thread(ProjectRepo(db).get, project_id)
+        running = await asyncio.to_thread(RunsRepo(db).find_running, project_id)
+        counts = await asyncio.to_thread(ChaptersRepo(db).counts, project_id)
+        run = running[0] if running else None
+        project = {
+            "stage": project_row["stage"] if project_row else None,
+            "running": {"run_id": run["id"], "kind": run["kind"],
+                        "chapter_id": run["chapter_id"]} if run else None,
+            "counts": counts,
+        }
+        yield _frame("connected", {"snapshot": snapshot, "project": project}, seq)
         seq += 1
         while True:
             try:

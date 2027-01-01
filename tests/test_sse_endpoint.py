@@ -74,7 +74,10 @@ def test_connected_snapshot_and_ids(fx_app):
         _add_file(fx_app, pid, "f2", status="completed")   # 终态不进快照
         frames = await _collect(fx_app.state.ctx, pid, stop_after=1)
         assert frames[0] == ("connected",
-                             {"snapshot": [{"file_id": "f1", "parse_status": "parsing"}]}, 0)
+                             {"snapshot": [{"file_id": "f1", "parse_status": "parsing"}],
+                              "project": {"stage": "materials", "running": None,
+                                          "counts": {"chapters_total": 0,
+                                                     "chapters_confirmed": 0}}}, 0)
     asyncio.run(scenario())
 
 
@@ -171,4 +174,27 @@ def test_streaming_transport_end_to_end(fx_app):
         except _ClientDisconnect:
             pass
         assert any("event: connected" in chunk for chunk in got)
+    asyncio.run(scenario())
+
+
+def test_connected_project_payload_with_running_chapter(fx_app):
+    # M2-5（§7）：connected.project 含 stage/在途 run/章节计数
+    from solution_writer.repositories.chapters import ChaptersRepo
+    from solution_writer.repositories.runs import RunsRepo
+
+    async def scenario():
+        ctx = fx_app.state.ctx
+        pid = ProjectRepo(ctx.db).create("P")["id"]
+        ProjectRepo(ctx.db).set_stage(pid, "writing")
+        ids = ChaptersRepo(ctx.db).bulk_create(pid, [
+            {"order_index": 1, "title": "章1", "level": 1},
+            {"order_index": 2, "title": "章2", "level": 1}])
+        ChaptersRepo(ctx.db).update(ids[0], status="confirmed")
+        run = RunsRepo(ctx.db).create(pid, "chapter", chapter_id=ids[1])
+        frames = await _collect(ctx, pid, stop_after=1)
+        assert frames[0][1]["project"] == {
+            "stage": "writing",
+            "running": {"run_id": run["id"], "kind": "chapter",
+                        "chapter_id": ids[1]},
+            "counts": {"chapters_total": 2, "chapters_confirmed": 1}}
     asyncio.run(scenario())

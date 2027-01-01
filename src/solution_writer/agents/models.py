@@ -24,6 +24,9 @@ def build_model(settings: Settings, purpose: str) -> DashScopeChatModel:
     model_name = (settings.model_strong if purpose == "review"
                   else settings.model)
     parameters = DashScopeChatModel.Parameters(temperature=temperature)
+    if purpose == "writing":                 # 单次写作输出上限（§15，续写触发源）
+        parameters = DashScopeChatModel.Parameters(
+            temperature=temperature, max_tokens=settings.chapter_max_tokens)
     if purpose == "summary":                 # 摘要/压缩轻量调用限输出（§11.3）
         parameters = DashScopeChatModel.Parameters(
             temperature=temperature, max_tokens=settings.summary_max_tokens)

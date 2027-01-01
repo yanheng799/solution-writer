@@ -9,6 +9,7 @@ def test_build_model_returns_model_with_purpose_config():
     settings = Settings(_env_file=None, dashscope_api_key="k")
     model = build_model(settings, "writing")
     assert model.parameters.temperature == settings.temperature_writing
+    assert model.parameters.max_tokens == settings.chapter_max_tokens    # M2-5
     assert model.model == settings.model
 
     extract = build_model(settings, "extract")
@@ -49,3 +50,26 @@ def test_fake_model_records_calls():
                                            is_last=True)])
     asyncio.run(model([{"role": "user"}], tools=[{"type": "function"}]))
     assert model.calls and model.calls[0]["tools"]
+
+
+def test_fake_model_stream_script():
+    # M2-5：script 项可为 async generator（流式 chunks）；末块 is_last 带完整文本
+    import asyncio
+    import inspect
+
+    from agentscope.model._model_response import ChatResponse, FinishedReason
+
+    from tests.fakes_model import FakeModel, stream_script
+
+    async def scenario():
+        gen = stream_script(["你好", "世界"], finished_reason=FinishedReason.LENGTH)
+        model = FakeModel(script=[gen])
+        res = await model([], tools=None)
+        assert inspect.isasyncgen(res)
+        chunks = [c async for c in res]
+        assert [c.is_last for c in chunks] == [False, False, True]
+        assert chunks[-1].content[0].text == "你好世界"
+        assert chunks[-1].finished_reason == FinishedReason.LENGTH
+        assert all(isinstance(c, ChatResponse) for c in chunks)
+
+    asyncio.run(scenario())

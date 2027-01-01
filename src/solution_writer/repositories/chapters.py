@@ -54,6 +54,22 @@ class ChaptersRepo:
             (project_id,)).fetchall()
         return [dict(r) for r in rows]
 
+    def list_full(self, project_id: str) -> list[dict]:
+        """全列投影（M2-5：API 派生 summary_stale/word_count 需要 content_md）。"""
+        rows = self._db.conn().execute(
+            "SELECT * FROM chapters WHERE project_id = ? ORDER BY order_index",
+            (project_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def counts(self, project_id: str) -> dict:
+        """SSE connected.project.counts（§7）。"""
+        row = self._db.conn().execute(
+            "SELECT COUNT(*) AS total,"
+            " SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed"
+            " FROM chapters WHERE project_id = ?", (project_id,)).fetchone()
+        return {"chapters_total": row["total"],
+                "chapters_confirmed": row["confirmed"] or 0}
+
     def list_toc(self, project_id: str) -> list[dict]:
         """大纲目录投影（§11.2：含 outline_note，供上下文装配构造目录）。
 
@@ -123,6 +139,11 @@ class ChaptersRepo:
             "SELECT * FROM chapter_reviews WHERE chapter_id = ? ORDER BY round",
             (chapter_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    def mark_review_applied(self, review_id: str) -> None:
+        """该轮评审之后执行了重写（§11.1：applied=1）。"""
+        self._db.conn().execute(
+            "UPDATE chapter_reviews SET applied = 1 WHERE id = ?", (review_id,))
 
     def delete_reviews(self, chapter_id: str) -> None:
         self._db.conn().execute(

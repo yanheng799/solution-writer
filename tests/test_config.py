@@ -16,6 +16,10 @@ def test_defaults():
     assert s.context_summary_budget == 3600
     assert s.summary_max_tokens == 512
     assert s.chapter_target_chars is None     # 空=模板中位数自适应
+    # M2-5（docs/m2-design.md §15）
+    assert s.chapter_max_tokens == 4096
+    assert s.max_rewrites == 2
+    assert s.max_continuations == 2
 
 
 def test_prefixed_env_override(monkeypatch):
