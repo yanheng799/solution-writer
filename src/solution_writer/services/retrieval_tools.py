@@ -15,7 +15,7 @@ from solution_writer.repositories.images import ImageRepo
 from solution_writer.services.citation import build_citation, citation_display
 from solution_writer.services.search import search_project
 
-__all__ = ["locate_chunk", "wrap_search_ranked"]
+__all__ = ["locate_chunk", "wrap_locate_chunk", "wrap_search_ranked"]
 
 
 def locate_chunk(ctx: AppContext, project_id: str, file: str, line: int) -> dict:
@@ -51,6 +51,21 @@ def locate_chunk(ctx: AppContext, project_id: str, file: str, line: int) -> dict
             "heading_path": chunk["heading_path"],
             "chunk_index": chunk["chunk_index"],
             "text": chunk["text"][:400], "images": images}
+
+
+def wrap_locate_chunk(ctx: AppContext, project_id: str,
+                      whitelist: dict[str, dict] | None = None):
+    """返回 locate_chunk 可调用；命中 citation 并入白名单（裁决 2，§9.1/D12：
+    agentic 通道引用与 ranked 同构，白名单值 = citation_fields + 展示串）。"""
+
+    def locate(file: str, line: int) -> dict:
+        result = locate_chunk(ctx, project_id, file, line)
+        if whitelist is not None and "citation" in result:
+            whitelist[result["citation"]] = {**result["citation_fields"],
+                                             "citation": result["citation"]}
+        return result
+
+    return locate
 
 
 def wrap_search_ranked(ctx: AppContext, project_id: str,
