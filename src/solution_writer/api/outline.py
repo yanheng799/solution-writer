@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from solution_writer.api.deps import get_ctx, get_db
@@ -37,7 +37,7 @@ def _require_project(db: Database, project_id: str) -> None:
 
 
 class PutOutline(BaseModel):
-    content_md: str = Field(min_length=1)
+    content_md: str            # 空/纯空白由端点统一判 422 outline_empty（审查修复 M-3）
 
 
 @router.post("/generate", status_code=202)
@@ -85,10 +85,19 @@ async def put_outline(project_id: str, body: PutOutline,
         raise ApiError(422, "outline_empty", "大纲为空")
 
     def _put() -> dict:
-        repo = OutlinesRepo(db)
-        cur = repo.get(project_id)
-        version = cur["version"] if cur else 1     # §5.4：PUT 不增 version
-        return repo.upsert(project_id, body.content_md, "draft", version)
+        # 审查修复 I-1③：get+upsert 单事务（与生成/confirm 一致，防交错）
+        conn = db.conn()
+        conn.execute("BEGIN")
+        try:
+            repo = OutlinesRepo(db)
+            cur = repo.get(project_id)
+            version = cur["version"] if cur else 1     # §5.4：PUT 不增 version
+            row = repo.upsert(project_id, body.content_md, "draft", version)
+            conn.execute("COMMIT")
+            return row
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
     row = await asyncio.to_thread(_put)
     return {"content_md": row["content_md"], "status": row["status"],
@@ -102,6 +111,11 @@ async def confirm(project_id: str,
     """§10.3 确认落 chapters（七步单事务）+ stage 迁移（裁决 4）+ SSE。"""
     _require_project(db, project_id)
     ensure_stage(ctx, project_id, {"outline_pending", "writing", "completed"})
+    # 审查修复 I-1②：生成/解析在途时拒绝确认（防止确认到从未见过的草稿）
+    if get_project_lock(ctx, project_id).locked():
+        raise ApiError(409, "project_busy", "项目有重任务在途，不能确认大纲")
+    if await asyncio.to_thread(RunsRepo(db).find_running, project_id):
+        raise ApiError(409, "project_busy", "生成任务在途，不能确认大纲")
     try:
         result = await asyncio.to_thread(confirm_outline, db, project_id)
     except OutlineParseError as e:

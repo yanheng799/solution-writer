@@ -24,7 +24,6 @@ __all__ = ["OutlineConflictError", "OutlineParseError", "build_outline_context",
            "run_outline_generate"]
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-_DEEP_HEADING_RE = re.compile(r"^#{5,}\s*")
 _FENCE_RE = re.compile(r"^(```|~~~)")
 
 _MAX_TEMPLATE_HEADINGS = 40
@@ -91,18 +90,31 @@ def parse_outline_md(content_md: str) -> list[dict]:
 
     for sec in sections:
         lines = sec.pop("_lines")
-        # 段落化：按空行分组，每段 strip，非空段以换行连接，整体 strip
+        # 段落化（审查修复 M-2）：按空行分组、段级 strip——保留原行缩进
+        # （围栏代码/嵌套列表是切片 5 写作输入，不得损毁）；围栏内空行不分段
         paragraphs: list[str] = []
         buf: list[str] = []
+        in_fence = False
+        fence_mark = ""
         for ln in lines:
-            if ln.strip():
-                buf.append(ln.strip())
-            elif buf:
-                paragraphs.append("\n".join(buf))
-                buf = []
+            fence = _FENCE_RE.match(ln.strip())
+            if fence:
+                mark = fence.group(1)
+                if not in_fence:
+                    in_fence, fence_mark = True, mark
+                elif mark == fence_mark:
+                    in_fence, fence_mark = False, ""
+                buf.append(ln)
+                continue
+            if not in_fence and not ln.strip():
+                if buf:
+                    paragraphs.append("\n".join(buf).strip())
+                    buf = []
+            else:
+                buf.append(ln)
         if buf:
-            paragraphs.append("\n".join(buf))
-        sec["note"] = "\n".join(paragraphs)
+            paragraphs.append("\n".join(buf).strip())
+        sec["note"] = "\n".join(p for p in paragraphs if p)
     return sections
 
 
@@ -216,13 +228,14 @@ async def run_outline_generate(ctx: AppContext, project_id: str,
         try:
             model = ctx.model_factory("outline")
             runs.set_model(run_id, getattr(model, "model", ""))
-            agent = Agent(name="outliner",
-                          system_prompt="你是技术方案大纲规划者，只输出大纲 Markdown。",
-                          model=model)
+            # 审查修复 M-1：§13.2 模板（含上下文）作 system_prompt（与 extract
+            # 先例一致）；M-5：上下文组装（查库+读文件）经 to_thread
+            context = await asyncio.to_thread(build_outline_context, ctx,
+                                              project_id)
+            agent = Agent(name="outliner", system_prompt=context, model=model)
             reply = await agent.reply(Msg(
                 name="user", role="user",
-                content=[{"type": "text",
-                          "text": build_outline_context(ctx, project_id)}]))
+                content=[{"type": "text", "text": "请输出大纲。"}]))
             content_md = (reply.get_text_content() or "").strip()
             try:
                 sections = parse_outline_md(content_md)
@@ -231,10 +244,18 @@ async def run_outline_generate(ctx: AppContext, project_id: str,
                 return
 
             def _store() -> int:
-                cur = OutlinesRepo(ctx.db).get(project_id)
-                version = (cur["version"] if cur else 0) + 1
-                OutlinesRepo(ctx.db).upsert(project_id, content_md, "draft",
-                                            version)
+                # 审查修复 I-1③：get+upsert 单事务（与 confirm 读一致，防交错）
+                conn = ctx.db.conn()
+                conn.execute("BEGIN")
+                try:
+                    cur = OutlinesRepo(ctx.db).get(project_id)
+                    version = (cur["version"] if cur else 0) + 1
+                    OutlinesRepo(ctx.db).upsert(project_id, content_md, "draft",
+                                                version)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
                 return version
 
             version = await asyncio.to_thread(_store)
@@ -276,6 +297,17 @@ def confirm_outline(db, project_id: str) -> dict:
     """
     outlines = OutlinesRepo(db)
     chapters = ChaptersRepo(db)
+    conn = db.conn()
+    conn.execute("BEGIN")            # 审查修复 I-1①：判定读库也在事务内（快照一致）
+    try:
+        return _confirm_in_tx(db, outlines, chapters, conn, project_id)
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _confirm_in_tx(db, outlines, chapters, conn, project_id: str) -> dict:
     row = outlines.get(project_id)
     if row is None:
         raise OutlineParseError("outline_parse_failed", "尚无大纲，请先生成或编辑")
@@ -320,10 +352,8 @@ def confirm_outline(db, project_id: str) -> dict:
     if conflicts:
         raise OutlineConflictError(conflicts)
 
-    # ---- 写阶段（单事务）----
-    conn = db.conn()
-    conn.execute("BEGIN")
-    try:
+    # ---- 写阶段（同一事务内）----
+    if True:
         for c in deleted_rows:
             chapters.delete(c["id"])                     # 级联删 reviews（FK）
         if existing:
@@ -344,13 +374,10 @@ def confirm_outline(db, project_id: str) -> dict:
             structural = True
         if structural:                                   # 步骤 5：结构变化 → rollup 全删
             RollupsRepo(db).delete_all(project_id)
-        version = row["version"] + 1                     # 步骤 4：confirmed + version+1
-        outlines.set_status_version(project_id, "confirmed", version)
-        listing = chapters.list_by_project(project_id)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    version = row["version"] + 1                         # 步骤 4：confirmed + version+1
+    outlines.set_status_version(project_id, "confirmed", version)
+    listing = chapters.list_by_project(project_id)
+    conn.execute("COMMIT")
     return {"version": version, "chapters": listing,
             "created": len(new_rows), "kept": len(used_ids),
             "deleted": len(deleted_rows)}

@@ -4,7 +4,6 @@ import pytest
 from solution_writer.repositories.chapters import ChaptersRepo, RollupsRepo
 from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.projects import ProjectRepo
-from tests.test_outline_api import T  # noqa: F401  (统一时间戳常量)
 
 MD3 = "# 1 概述\n要点一。\n\n# 2 架构\n要点二。\n\n# 3 计划\n要点三。\n"
 
@@ -237,3 +236,71 @@ def test_completed_stage_append_reverts_to_writing(env):
     while not q.empty():
         events.append(q.get_nowait())
     assert ("project.stage", {"stage": "writing"}) in events
+
+
+# ── 审查修复轮（I-1/M-2/M-3/M-7）──────────────────────
+
+
+def test_confirm_blocked_while_generate_running(env):
+    # 审查修复 I-1②：生成在途（持项目锁）时 confirm → 409 project_busy
+    import asyncio
+
+    app, client, pid = env
+    ctx = app.state.ctx
+
+    async def scenario():
+        from solution_writer.services.ingest import get_project_lock
+        lock = get_project_lock(ctx, pid)
+        await lock.acquire()                        # 模拟生成协程持锁
+        try:
+            resp = await asyncio.to_thread(
+                client.post, f"/api/projects/{pid}/outline/confirm")
+            return resp
+        finally:
+            lock.release()
+
+    resp = asyncio.run(scenario())
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "project_busy"
+
+
+def test_reconfirm_updates_outline_note(env):
+    # 审查修复 M-7：计划要求断言 outline_note 更新（此前只断言保留侧）
+    app, client, pid = env
+    _confirm(client, pid)
+    ch1 = _chapters(app, pid)[0]
+    edited = MD3.replace("要点一。", "要点一改。")
+    client.put(f"/api/projects/{pid}/outline", json={"content_md": edited})
+    assert _confirm(client, pid).status_code == 200
+    assert ChaptersRepo(app.state.ctx.db).get(ch1["id"])["outline_note"] == "要点一改。"
+
+
+def test_put_after_confirm_back_to_draft_same_version(env):
+    # 审查修复 M-7：confirmed(v2) → PUT → draft、version 保持 2（§5.4）
+    _app, client, pid = env
+    _confirm(client, pid)                           # confirmed v2
+    resp = client.put(f"/api/projects/{pid}/outline",
+                      json={"content_md": MD3 + "\n# 4 章\n要点。\n"})
+    body = resp.json()
+    assert body["status"] == "draft" and body["version"] == 2
+
+
+def test_conflict_rollback_keeps_rollups(env):
+    # 审查修复 M-7：409 回滚断言 rollups 不变（审查重点 4 原文三对象）
+    app, client, pid = env
+    _confirm(client, pid)
+    ch2 = _chapters(app, pid)[1]
+    ChaptersRepo(app.state.ctx.db).update(ch2["id"], status="confirmed")
+    RollupsRepo(app.state.ctx.db).put(pid, 1, "缓存", ["c1"])
+    reduced = "# 1 概述\n要点一。\n\n# 3 计划\n要点三。\n"
+    client.put(f"/api/projects/{pid}/outline", json={"content_md": reduced})
+    assert _confirm(client, pid).status_code == 409
+    assert RollupsRepo(app.state.ctx.db).get(pid, 1)["content"] == "缓存"
+
+
+def test_put_empty_string_422_outline_empty(env):
+    # 审查修复 M-3：空串与纯空白统一 outline_empty（不再 validation_error）
+    _app, client, pid = env
+    resp = client.put(f"/api/projects/{pid}/outline", json={"content_md": ""})
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "outline_empty"

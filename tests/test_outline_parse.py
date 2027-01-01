@@ -68,3 +68,11 @@ def test_extract_template_outline():
     # ≤40 标题截断
     big = "\n\n".join(f"## 标题{i}\n内容" for i in range(50))
     assert len(extract_template_outline(big).splitlines()) <= 40
+
+
+def test_fence_content_indentation_preserved():
+    # 审查修复 M-2：note 保留原行缩进（段级 strip，不逐行 strip）——围栏代码/
+    # 嵌套列表的缩进是切片 5 写作提示词的输入，不得损毁
+    md = "# 一章\n```yaml\nkey:\n  nested: value\n```\n"
+    secs = parse_outline_md(md)
+    assert "  nested: value" in secs[0]["note"]      # 缩进保留
