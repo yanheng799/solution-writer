@@ -81,6 +81,15 @@ def test_format_params_block_conflict_annotation():
     assert "预算：500 万元" in plain and "多个取值" not in plain
 
 
+def test_format_params_block_respects_char_budget():
+    # 审查发现 4：参数块须受 1.5k 字符预算约束，长取值不得无限铺开
+    selected = [_param(f"参数{i}", "值" * 200) for i in range(20)]
+    block = format_params_block(selected, set())
+    assert len(block) <= 1500
+    assert block.count("\n") < len(selected) - 1        # 后续长行被预算截停
+    assert format_params_block(selected[:1], set(), budget=10) == "参数0：" + "值" * 200  # 至少保留首条
+
+
 # ------------------------------------------------------------ 经验块
 
 
@@ -107,6 +116,13 @@ def test_template_target_chars_median_and_clamp():
 def test_template_target_chars_ignores_fenced_hash():
     md = "# 真章\n\n```\n# 伪标题\n```\n\n" + "字" * 1200
     assert template_target_chars(md) == 1200                 # 围栏内 # 不算章
+
+
+def test_template_target_chars_uses_most_frequent_heading_level():
+    # 审查发现 2：`# 文档名 + ## 章节` 的模板不能算成单章（否则中位数≈全文并顶到 4000）
+    md = "# 特高压组塔方案\n\n" + "".join(
+        f"## 第{i}章\n\n" + "字" * n + "\n\n" for i, n in enumerate([1000, 2000, 3000], 1))
+    assert template_target_chars(md) == 2000                 # 按 ## 切出的三章中位数
 
 
 def test_resolve_target_chars_priority(make_app, tmp_path):

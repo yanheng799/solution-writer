@@ -23,6 +23,7 @@ _CHAPTER_NOTE_LIMIT = 300
 _TOC_NOTE_LIMIT = 60
 _PARAM_LIMIT = 20
 _PARAM_MIN_FILL = 8
+_PARAM_BUDGET = 1500
 _TABLE_CAP = 3
 _EXPERIENCE_BUDGET = 600
 _TARGET_FALLBACK = 2000
@@ -79,14 +80,21 @@ def select_params(params: list[dict], title: str, outline_note: str,
     return selected
 
 
-def format_params_block(selected: list[dict], conflict_keys: set[tuple]) -> str:
-    """每条一行「名称：值 单位」；冲突组成员逐条加注（§9.4 裁决）。"""
-    lines = []
+def format_params_block(selected: list[dict], conflict_keys: set[tuple],
+                        budget: int = _PARAM_BUDGET) -> str:
+    """每条一行「名称：值 单位」，总长 ≤budget（§11.2 参数块 1.5k，审查发现 4）；
+    冲突组成员逐条加注（§9.4 裁决）。至少保留首条，保证参数块非空。"""
+    lines: list[str] = []
+    used = 0
     for p in selected:
         line = f"{p['canonical_name']}：{p['value']} {p['unit']}".rstrip()
         if (p["canonical_name"], p["unit"]) in conflict_keys:
             line += _CONFLICT_NOTE
+        cost = len(line) + 1
+        if lines and used + cost > budget:
+            break
         lines.append(line)
+        used += cost
     return "\n".join(lines)
 
 
@@ -106,23 +114,52 @@ def format_experience_block(items: list[dict], budget: int = _EXPERIENCE_BUDGET)
     return "\n".join(lines)
 
 
+def _heading_level(line: str) -> int | None:
+    """ATX 标题层级（1–6）；非标题返回 None。"""
+    match = re.match(r"^(#{1,6})\s", line)
+    return len(match.group(1)) if match else None
+
+
 def template_target_chars(md: str) -> int | None:
-    """模板按 level-1 标题切章（代码围栏外），各章正文字数（去空白，不含
-    标题行与代码块）取中位数，clamp [500, 4000]；切不出章返回 None。"""
-    chapters: list[list[str]] = []
-    current: list[str] | None = None
+    """模板按实际章节层级切章，各章正文字数取中位数并 clamp [500, 4000]。
+
+    章节边界取「出现次数最多的标题层级」（同票取更浅层级，审查发现 2）：
+    只按 1 级标题切分会把「# 文档名 + ## 章节」这类常见模板算成单章，中位数
+    退化为全文字数并顶到上限。标题行与代码块均不计入正文字数；切不出章返回 None。
+    """
+    lines = md.splitlines()
+    headings: list[int] = []
     in_fence = False
-    for line in md.splitlines():
+    for line in lines:
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
             continue
         if in_fence:
             continue
-        if re.match(r"^# ", line):
-            if current is not None:
-                chapters.append(current)
-            current = []
-        elif current is not None:
+        level = _heading_level(line)
+        if level is not None:
+            headings.append(level)
+    if not headings:
+        return None
+    boundary = max(set(headings), key=lambda lv: (headings.count(lv), -lv))
+
+    chapters: list[list[str]] = []
+    current: list[str] | None = None
+    in_fence = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        level = _heading_level(line)
+        if level is not None:
+            if level == boundary:
+                if current is not None:
+                    chapters.append(current)
+                current = []
+            continue                      # 任何标题行都不计入正文字数
+        if current is not None:
             current.append(line)
     if current is not None:
         chapters.append(current)
@@ -167,7 +204,7 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
 
     from solution_writer.services.summary import build_summaries_block
 
-    chapters = await asyncio.to_thread(ChaptersRepo(ctx.db).list_by_project, project_id)
+    chapters = await asyncio.to_thread(ChaptersRepo(ctx.db).list_toc, project_id)
     params = await asyncio.to_thread(ParamsRepo(ctx.db).list_by_project, project_id)
     conflict_keys = await asyncio.to_thread(
         ParamsRepo(ctx.db).conflict_group_keys, project_id)

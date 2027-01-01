@@ -17,6 +17,9 @@ _LIST_COLUMNS = ("id", "project_id", "order_index", "title", "level", "status",
                  "stale_reasons_json", "truncated", "target_chars",
                  "created_at", "updated_at")
 
+#: 大纲目录投影（§11.2：目录需要 outline_note；列表契约不含该列，故单独投影）
+_TOC_COLUMNS = ("id", "order_index", "title", "level", "outline_note")
+
 
 class ChaptersRepo:
     def __init__(self, db: Database) -> None:
@@ -45,6 +48,19 @@ class ChaptersRepo:
     def list_by_project(self, project_id: str) -> list[dict]:
         """章节列表（§6.3 契约：不含正文 content_md）。"""
         cols = ", ".join(_LIST_COLUMNS)
+        rows = self._db.conn().execute(
+            f"SELECT {cols} FROM chapters WHERE project_id = ?"
+            " ORDER BY order_index",
+            (project_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_toc(self, project_id: str) -> list[dict]:
+        """大纲目录投影（§11.2：含 outline_note，供上下文装配构造目录）。
+
+        `list_by_project` 按 §6.3 契约不含 outline_note（审查发现 1：目录因此
+        退化为纯标题），故目录单独走本投影。
+        """
+        cols = ", ".join(_TOC_COLUMNS)
         rows = self._db.conn().execute(
             f"SELECT {cols} FROM chapters WHERE project_id = ?"
             " ORDER BY order_index",

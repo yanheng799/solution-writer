@@ -20,6 +20,14 @@ def _resp(text):
     return ChatResponse(content=[TextBlock(type="text", text=text)], is_last=True)
 
 
+class _BrokenModel(FakeModel):
+    """类级重写 __call__ 才能真正让模型调用抛错（审查发现 3：
+    对实例赋值 fake.__call__ 不影响 fake(...) 的特殊方法查找）。"""
+
+    async def __call__(self, *args, **kwargs):
+        raise RuntimeError("model down")
+
+
 def _seed(make_app, fake_model, summaries=None, budget=3600):
     app = make_app(model_factory=lambda purpose: fake_model,
                    dashscope_api_key="ds-tok", context_summary_budget=budget)
@@ -70,12 +78,7 @@ def test_regenerate_summary_invalidates_rollups_from_chapter(make_app):
 
 
 def test_regenerate_summary_failure_keeps_old_and_marks_stale(make_app):
-    fake = FakeModel(script=[])
-
-    async def broken(*a, **kw):
-        raise RuntimeError("model down")
-
-    fake.__call__ = broken
+    fake = _BrokenModel(script=[])
     ctx, _pid, ids = _seed(make_app, fake, summaries=["旧摘要"])
     repo = ChaptersRepo(ctx.db)
     chapter = repo.get(ids[0])
@@ -115,13 +118,14 @@ def test_summaries_block_compress_and_cache_write(make_app):
 
 
 def test_summaries_block_still_over_hard_truncates_recent(make_app):
-    # 压缩产物仍超预算 → 硬截断原始序列，保留最近章
+    # 压缩产物仍超预算 → 硬截断原始序列，保留最近章；且不写无效缓存（审查发现 5）
     fake = FakeModel(script=[_resp("压" * 200)])
     ctx, pid, _ids = _seed(make_app, fake,
                            summaries=["早" * 60, "中" * 60, "近" * 30], budget=50)
     text = asyncio.run(build_summaries_block(ctx, pid, 3))
     assert text == "近" * 30
     assert "早" not in text
+    assert RollupsRepo(ctx.db).get(pid, 3) is None
 
 
 def test_hard_truncate_keeps_most_recent():
@@ -150,6 +154,7 @@ def test_assemble_writing_context_blocks(make_app):
     chapter = repo.get(ids[1])
     blocks = asyncio.run(assemble_writing_context(ctx, pid, chapter))
     assert "章1" in blocks["outline_toc"]
+    assert "本章写网络架构" in blocks["outline_toc"]     # 审查发现 1：目录须带章节要点
     assert blocks["chapter_block"].startswith("章2")
     assert "网络架构" in blocks["chapter_block"]
     assert "工期：90 天" in blocks["params_block"]

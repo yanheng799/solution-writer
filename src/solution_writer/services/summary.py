@@ -115,20 +115,18 @@ async def build_summaries_block(ctx: AppContext, project_id: str,
 
     rollups = RollupsRepo(ctx.db)
     cached = await asyncio.to_thread(rollups.get, project_id, upto_order_index)
-    if cached:
-        compressed = cached["content"]
-    else:
-        labeled = "\n\n".join(f"第{o}章摘要：\n{t}" for o, t in entries)
-        try:
-            compressed = await _call_text_model(
-                ctx, COMPRESS_PROMPT.format(budget=budget), labeled)
-        except Exception as e:  # noqa: BLE001 — 压缩失败不阻断，退硬截断
-            logger.warning("项目 %s rollup 压缩失败，退硬截断: %s", project_id, e)
-            compressed = ""
-        if compressed:
-            await asyncio.to_thread(rollups.put, project_id, upto_order_index,
-                                    compressed, [c["id"] for c in picked])
+    if cached and len(cached["content"]) <= budget:      # 超预算缓存行不采用（审查发现 5）
+        return cached["content"]
+    labeled = "\n\n".join(f"第{o}章摘要：\n{t}" for o, t in entries)
+    try:
+        compressed = await _call_text_model(
+            ctx, COMPRESS_PROMPT.format(budget=budget), labeled)
+    except Exception as e:  # noqa: BLE001 — 压缩失败不阻断，退硬截断
+        logger.warning("项目 %s rollup 压缩失败，退硬截断: %s", project_id, e)
+        compressed = ""
     if compressed and len(compressed) <= budget:
+        await asyncio.to_thread(rollups.put, project_id, upto_order_index,
+                                compressed, [c["id"] for c in picked])
         return compressed
     truncated, dropped = hard_truncate_summaries(entries, budget)
     logger.warning("项目 %s 前序摘要超预算，硬截断丢弃 %d 章", project_id, dropped)
