@@ -12,7 +12,8 @@ __all__ = ["FakeModel"]
 class _StubFormatter:
     """Agent.reply 只读 supported_input_media_types——桩即可。"""
 
-    supported_input_media_types: list = []
+    def __init__(self) -> None:
+        self.supported_input_media_types: list = []
 
 
 class _StubTokenizer:

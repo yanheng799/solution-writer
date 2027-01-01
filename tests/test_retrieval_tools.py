@@ -41,7 +41,7 @@ def seeded(make_app):
 
 
 def test_locate_chunk_line_in_first_chunk(seeded):
-    app, fid, total = seeded
+    app, fid, _total = seeded
     ctx = app.state.ctx
     result = locate_chunk(ctx, "p-seed", f"{fid}/parsed/full.md", 1)
     assert "error" not in result
@@ -51,7 +51,7 @@ def test_locate_chunk_line_in_first_chunk(seeded):
 
 
 def test_locate_chunk_line_in_table_chunk(seeded):
-    app, fid, total = seeded
+    app, fid, _total = seeded
     ctx = app.state.ctx
     table_line = MD[: MD.index("| 设备")].count("\n") + 1
     result = locate_chunk(ctx, "p-seed", f"{fid}/parsed/full.md", table_line)
@@ -59,14 +59,14 @@ def test_locate_chunk_line_in_table_chunk(seeded):
 
 
 def test_locate_chunk_line_out_of_range(seeded):
-    app, fid, total = seeded
+    app, fid, _total = seeded
     ctx = app.state.ctx
     result = locate_chunk(ctx, "p-seed", f"{fid}/parsed/full.md", 9999)
     assert result == {"error": "line_not_in_chunk"}
 
 
 def test_search_ranked_wraps_search_project(seeded):
-    app, fid, total = seeded
+    app, _fid, _total = seeded
     ctx = app.state.ctx
     ranked = wrap_search_ranked(ctx, "p-seed")
     result = ranked(query="S12700E", top_k=3)
