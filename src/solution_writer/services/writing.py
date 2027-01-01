@@ -415,7 +415,8 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
             chapter = await asyncio.to_thread(chapters.get, chapter_id)
             summary_stale = await regenerate_summary(ctx, chapter)
             await asyncio.to_thread(chapters.update, chapter_id,
-                                    status="awaiting_confirm")
+                                    status="awaiting_confirm",
+                                    stale_reasons_json="[]")
             runs.mark_finished(run_id, "succeeded", meta_json=json.dumps(
                 {"rounds": round_no + 1, "rewrites": rewrites,
                  "continuations": continuations, "truncated": bool(truncated),
