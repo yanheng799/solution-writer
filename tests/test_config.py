@@ -12,6 +12,10 @@ def test_defaults():
     assert s.max_poll_seconds == 1800
     assert s.fts_tokenizer == "trigram"
     assert s.mineru_api_token == ""
+    # M2-4（docs/m2-design.md §15）
+    assert s.context_summary_budget == 3600
+    assert s.summary_max_tokens == 512
+    assert s.chapter_target_chars is None     # 空=模板中位数自适应
 
 
 def test_prefixed_env_override(monkeypatch):

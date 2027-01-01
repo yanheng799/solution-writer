@@ -15,6 +15,9 @@ def test_build_model_returns_model_with_purpose_config():
     assert extract.parameters.temperature == settings.temperature_review   # 抽取 0.2
     outline = build_model(settings, "outline")
     assert outline.parameters.temperature == settings.temperature_outline
+    summary = build_model(settings, "summary")
+    assert summary.parameters.max_tokens == settings.summary_max_tokens    # M2-4
+    assert summary.parameters.temperature == settings.temperature_review
 
 
 def test_fake_model_script_rounds():
