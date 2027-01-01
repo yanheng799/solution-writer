@@ -16,11 +16,17 @@ from solution_writer.api.errors import ApiError
 from solution_writer.api.guards import ensure_stage
 from solution_writer.app_context import AppContext
 from solution_writer.db import Database
+from solution_writer.events import publish
 from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
 from solution_writer.services.ingest import get_project_lock
-from solution_writer.services.outline import run_outline_generate
+from solution_writer.services.outline import (
+    OutlineConflictError,
+    OutlineParseError,
+    confirm_outline,
+    run_outline_generate,
+)
 
 router = APIRouter()
 
@@ -87,3 +93,36 @@ async def put_outline(project_id: str, body: PutOutline,
     row = await asyncio.to_thread(_put)
     return {"content_md": row["content_md"], "status": row["status"],
             "version": row["version"], "updated_at": row["updated_at"]}
+
+
+@router.post("/confirm")
+async def confirm(project_id: str,
+                  ctx: Annotated[AppContext, Depends(get_ctx)],
+                  db: Annotated[Database, Depends(get_db)]) -> dict:
+    """§10.3 确认落 chapters（七步单事务）+ stage 迁移（裁决 4）+ SSE。"""
+    _require_project(db, project_id)
+    ensure_stage(ctx, project_id, {"outline_pending", "writing", "completed"})
+    try:
+        result = await asyncio.to_thread(confirm_outline, db, project_id)
+    except OutlineParseError as e:
+        raise ApiError(422, e.code, e.message) from None
+    except OutlineConflictError as e:
+        raise ApiError(409, "outline_conflict", str(e)) from None
+
+    def _stage_after() -> str | None:
+        repo = ProjectRepo(db)
+        stage = repo.get_stage(project_id)
+        # 裁决 4：outline_pending→writing；completed 且新增章→writing（§5.1 C1 修订）
+        if stage == "outline_pending" or (stage == "completed"
+                                          and result["created"] > 0):
+            repo.set_stage(project_id, "writing")
+            return "writing"
+        return None
+
+    new_stage = await asyncio.to_thread(_stage_after)
+    publish(ctx, project_id, "outline.confirmed",
+            {"version": result["version"], "created": result["created"],
+             "kept": result["kept"], "deleted": result["deleted"]})
+    if new_stage:
+        publish(ctx, project_id, "project.stage", {"stage": new_stage})
+    return result

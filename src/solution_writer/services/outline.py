@@ -11,6 +11,7 @@ import sqlite3
 
 from solution_writer.app_context import AppContext
 from solution_writer.events import publish
+from solution_writer.repositories.chapters import ChaptersRepo, RollupsRepo
 from solution_writer.repositories.files import FileRepo
 from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.params import ParamsRepo
@@ -19,7 +20,8 @@ from solution_writer.repositories.runs import RunsRepo
 from solution_writer.services.ingest import get_project_lock
 
 __all__ = ["OutlineConflictError", "OutlineParseError", "build_outline_context",
-           "extract_template_outline", "parse_outline_md", "run_outline_generate"]
+           "confirm_outline", "extract_template_outline", "parse_outline_md",
+           "run_outline_generate"]
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _DEEP_HEADING_RE = re.compile(r"^#{5,}\s*")
@@ -248,3 +250,107 @@ async def run_outline_generate(ctx: AppContext, project_id: str,
                     {"run_id": run_id, "error_code": "internal_error"})
         except Exception as e:  # noqa: BLE001 — 模型/工具异常统一 model_error
             _fail(str(e) or type(e).__name__)
+
+
+# ------------------------------------------------------------ 确认事务（任务 3）
+
+_LOCKED_STATUSES = ("confirmed", "stale")
+
+
+def _occurrence_keys(titles: list[str]) -> list[tuple[str, int]]:
+    """(title, 第 k 次出现) 匹配键（§10.3 步骤 2，支持重复标题）。"""
+    seen: dict[str, int] = {}
+    keys = []
+    for t in titles:
+        seen[t] = k = seen.get(t, 0) + 1
+        keys.append((t, k))
+    return keys
+
+
+def confirm_outline(db, project_id: str) -> dict:
+    """§10.3 七步，整体单事务（调用方经一次 asyncio.to_thread 进入）。
+
+    判定阶段只读（冲突 → OutlineConflictError，零写入）；写阶段：删未匹配 →
+    偏移 -1000 → 保留章 update / 新章 create → 结构变化删 rollups →
+    outlines confirmed+version+1。返回 {version, chapters, created, kept, deleted}。
+    """
+    outlines = OutlinesRepo(db)
+    chapters = ChaptersRepo(db)
+    row = outlines.get(project_id)
+    if row is None:
+        raise OutlineParseError("outline_parse_failed", "尚无大纲，请先生成或编辑")
+    sections = parse_outline_md(row["content_md"])       # 空/无标题异常穿透（端点 422）
+
+    existing = chapters.list_by_project(project_id)      # order_index 升序
+    old_keys = _occurrence_keys([c["title"] for c in existing])
+    old_by_key = dict(zip(old_keys, existing))
+    new_keys = _occurrence_keys([s["title"] for s in sections])
+
+    # ---- 判定阶段（只读）----
+    matched: list[dict | None] = []
+    used_ids: set[str] = set()
+    for key in new_keys:
+        ex = old_by_key.get(key)
+        if ex is not None and ex["id"] not in used_ids:
+            matched.append(ex)
+            used_ids.add(ex["id"])
+        else:
+            matched.append(None)
+    deleted_rows = [c for c in existing if c["id"] not in used_ids]
+
+    conflicts: list[str] = []
+    # 裁决 1a：删除 confirmed/stale 章 → 409
+    for c in deleted_rows:
+        if c["status"] in _LOCKED_STATUSES:
+            conflicts.append(c["title"])
+    # 裁决 1a：locked 章相对顺序（旧序 vs 新大纲序，均限已匹配集合）
+    old_locked = [c["id"] for c in existing
+                  if c["status"] in _LOCKED_STATUSES and c["id"] in used_ids]
+    new_locked = [m["id"] for m in matched
+                  if m is not None and m["status"] in _LOCKED_STATUSES]
+    if not conflicts and old_locked != new_locked:
+        by_id = {c["id"]: c["title"] for c in existing}
+        conflicts.extend(by_id[i] for i in old_locked)
+    # 裁决 1b：新章只允许末尾追加（writing/completed 再确认场景；首确认 kept 空自然通过）
+    kept_pos = [i for i, m in enumerate(matched) if m is not None]
+    new_pos = [i for i, m in enumerate(matched) if m is None]
+    if kept_pos and new_pos and min(new_pos) < max(kept_pos):
+        conflicts.extend(sections[i]["title"] for i in new_pos
+                         if i < max(kept_pos))
+    if conflicts:
+        raise OutlineConflictError(conflicts)
+
+    # ---- 写阶段（单事务）----
+    conn = db.conn()
+    conn.execute("BEGIN")
+    try:
+        for c in deleted_rows:
+            chapters.delete(c["id"])                     # 级联删 reviews（FK）
+        if existing:
+            chapters.shift_order_indexes(project_id, -1000)   # 步骤 3：规避 UNIQUE
+        structural = bool(deleted_rows)
+        new_rows: list[dict] = []
+        for i, (sec, m) in enumerate(zip(sections, matched)):
+            if m is not None:
+                if m["order_index"] != i + 1:
+                    structural = True
+                chapters.update(m["id"], order_index=i + 1, level=sec["level"],
+                                outline_note=sec["note"])
+            else:
+                new_rows.append({"order_index": i + 1, "title": sec["title"],
+                                 "level": sec["level"], "outline_note": sec["note"]})
+        if new_rows:
+            chapters.bulk_create(project_id, new_rows)
+            structural = True
+        if structural:                                   # 步骤 5：结构变化 → rollup 全删
+            RollupsRepo(db).delete_all(project_id)
+        version = row["version"] + 1                     # 步骤 4：confirmed + version+1
+        outlines.set_status_version(project_id, "confirmed", version)
+        listing = chapters.list_by_project(project_id)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return {"version": version, "chapters": listing,
+            "created": len(new_rows), "kept": len(used_ids),
+            "deleted": len(deleted_rows)}
