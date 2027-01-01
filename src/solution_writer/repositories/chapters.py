@@ -10,11 +10,12 @@ __all__ = ["ChaptersRepo", "RollupsRepo"]
 _CHAPTER_UPDATABLE = ("status", "content_md", "summary", "summary_source_hash",
                       "review_issues_json", "stale_reasons_json", "truncated",
                       "error_code", "error_message", "order_index", "level",
-                      "outline_note", "title")
+                      "outline_note", "title", "target_chars")
 
 _LIST_COLUMNS = ("id", "project_id", "order_index", "title", "level", "status",
                  "summary", "summary_source_hash", "review_issues_json",
-                 "stale_reasons_json", "truncated", "created_at", "updated_at")
+                 "stale_reasons_json", "truncated", "target_chars",
+                 "created_at", "updated_at")
 
 
 class ChaptersRepo:

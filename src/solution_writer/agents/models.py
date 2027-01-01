@@ -23,10 +23,14 @@ def build_model(settings: Settings, purpose: str) -> DashScopeChatModel:
     temperature = getattr(settings, _PURPOSE_TEMPERATURE.get(purpose, "temperature_review"))
     model_name = (settings.model_strong if purpose == "review"
                   else settings.model)
+    parameters = DashScopeChatModel.Parameters(temperature=temperature)
+    if purpose == "summary":                 # 摘要/压缩轻量调用限输出（§11.3）
+        parameters = DashScopeChatModel.Parameters(
+            temperature=temperature, max_tokens=settings.summary_max_tokens)
     return DashScopeChatModel(
         # key 缺失时用占位值让构造通过——端点层在 create run 之前 503 拦截（§15）
         credential=DashScopeCredential(api_key=settings.dashscope_api_key or "unset"),
         model=model_name,
         stream=purpose == "writing",
-        parameters=DashScopeChatModel.Parameters(temperature=temperature),
+        parameters=parameters,
     )
