@@ -1,8 +1,7 @@
-"""章节端点（docs/m2-design.md §6.3——列表/详情/generate/confirm）。
+"""章节端点（docs/m2-design.md §6.3——列表/详情/generate/confirm/recheck）。
 
-recheck/recheck-all/document 属切片 7。端点形态与 api/outline.py 同型：
-async def + to_thread + 协程内 publish；generate 受理走单事务
-accept_chapter_generate（§5.5 拒绝而非排队）。
+端点形态与 api/outline.py 同型：async def + to_thread + 协程内 publish；
+generate 受理走单事务 accept_chapter_generate（§5.5 拒绝而非排队）。
 """
 
 import asyncio
@@ -61,6 +60,10 @@ class GenerateChapter(BaseModel):
 
 class ConfirmChapter(BaseModel):
     content_md: str | None = None
+
+
+class RecheckAll(BaseModel):
+    confirm: bool
 
 
 @router.get("")
@@ -200,3 +203,63 @@ async def confirm_chapter(
         return JSONResponse(content=payload, background=BackgroundTask(
             run_experience_distill, ctx, project_id, experience_run["id"]))
     return payload
+
+
+@router.post("/{chapter_id}/recheck")
+async def recheck_chapter(
+    project_id: str, chapter_id: str,
+    ctx: Annotated[AppContext, Depends(get_ctx)],
+    db: Annotated[Database, Depends(get_db)],
+) -> dict:
+    """§9.5 解除：人工复核 stale 章 → confirmed + reasons=[]（裁决 7）。
+
+    不做 busy 门禁：recheck 只改 stale 章，与写作流水线（writing 章）不相交；
+    不改 stage（completed 不回退、writing 不推进）。
+    """
+    _require_project(db, project_id)
+    ensure_stage(ctx, project_id, {"writing", "completed"})
+    chapter = await asyncio.to_thread(_require_chapter, db, project_id, chapter_id)
+    if chapter["status"] != "stale":
+        raise ApiError(409, "chapter_not_stale",
+                         f"章节状态 {chapter['status']} 非 stale，无需复核")
+    row = await asyncio.to_thread(ChaptersRepo(db).update, chapter_id,
+                                  status="confirmed", stale_reasons_json="[]")
+    publish(ctx, project_id, "chapter.rechecked",
+            {"chapter_ids": [chapter_id], "batch": False})
+    return {"chapter": chapter_list_item(row)}
+
+
+@router.post("/recheck-all")
+async def recheck_all_chapters(
+    project_id: str, body: RecheckAll,
+    ctx: Annotated[AppContext, Depends(get_ctx)],
+    db: Annotated[Database, Depends(get_db)],
+) -> dict:
+    """§6.3：批量复核全部 stale 章；confirm 必须显式 true（裁决 8）。"""
+    _require_project(db, project_id)
+    ensure_stage(ctx, project_id, {"writing", "completed"})
+    if not body.confirm:
+        raise ApiError(422, "validation_error", "recheck-all 须显式 confirm=true")
+
+    def _recheck_all() -> list[str]:
+        conn = db.conn()
+        repo = ChaptersRepo(db)
+        rows = repo.list_by_status(project_id, "stale")
+        if not rows:
+            return []
+        conn.execute("BEGIN")
+        try:
+            for r in rows:
+                repo.update(r["id"], status="confirmed", stale_reasons_json="[]")
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        return [r["id"] for r in rows]
+
+    ids = await asyncio.to_thread(_recheck_all)
+    if ids:
+        publish(ctx, project_id, "chapter.rechecked",
+                {"chapter_ids": ids, "batch": True})
+    return {"rechecked": len(ids)}

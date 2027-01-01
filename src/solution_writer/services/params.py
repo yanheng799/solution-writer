@@ -11,16 +11,59 @@ import sqlite3
 import unicodedata
 
 from solution_writer.app_context import AppContext
+from solution_writer.db import utc_now
 from solution_writer.events import publish
+from solution_writer.repositories.chapters import ChaptersRepo
 from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
 from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.retrieval_tools import wrap_search_ranked
 
-__all__ = ["filter_suppressed", "merge_candidates", "normalize_name",
-           "run_params_extract", "store_extracted_candidates",
-           "truncate_candidates"]
+__all__ = ["filter_suppressed", "link_stale_chapters", "merge_candidates",
+           "normalize_name", "run_params_extract", "stale_hit",
+           "store_extracted_candidates", "truncate_candidates"]
+
+
+def stale_hit(content_md: str, name: str, old_value: str) -> bool:
+    """§9.5 命中：正文与名/旧值双方去全部空白 + casefold 后 contains（裁决 3）。"""
+    text = re.sub(r"\s+", "", content_md or "").casefold()
+    if not text:
+        return False
+    for key in (name, old_value):
+        k = re.sub(r"\s+", "", key or "").casefold()
+        if k and k in text:
+            return True
+    return False
+
+
+def link_stale_chapters(db, project_id: str, before: dict, after: dict) -> list[dict]:
+    """§9.5 联动动作：confirmed 章命中旧名/旧值 → stale + 追加 reason。
+
+    在调用方单事务内执行（不自带事务，裁决 1）；同 param_id 不重复追加；
+    返回 [{"chapter_id", "reason"}] 供协程体内逐章发布 chapter.stale。
+    """
+    hits: list[dict] = []
+    chapters = ChaptersRepo(db)
+    for row in chapters.list_full(project_id):
+        if row["status"] != "confirmed":
+            continue
+        if not stale_hit(row["content_md"] or "",
+                         before["canonical_name"], before["value"]):
+            continue
+        try:
+            reasons = json.loads(row["stale_reasons_json"] or "[]")
+        except ValueError:
+            reasons = []
+        reason = {"param_id": before["id"], "name": after["canonical_name"],
+                  "old_value": before["value"], "new_value": after["value"],
+                  "detected_at": utc_now()}
+        if not any(r.get("param_id") == before["id"] for r in reasons):
+            reasons.append(reason)
+        chapters.update(row["id"], status="stale",
+                        stale_reasons_json=json.dumps(reasons, ensure_ascii=False))
+        hits.append({"chapter_id": row["id"], "reason": reason})
+    return hits
 
 
 def store_extracted_candidates(db, project_id: str, rows: list[dict]) -> int:

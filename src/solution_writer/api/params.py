@@ -30,7 +30,11 @@ from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
 from solution_writer.services.ingest import get_project_lock
-from solution_writer.services.params import normalize_name, run_params_extract
+from solution_writer.services.params import (
+    link_stale_chapters,
+    normalize_name,
+    run_params_extract,
+)
 
 router = APIRouter()
 
@@ -151,7 +155,8 @@ async def patch_param(project_id: str, item_id: str, body: PatchParam,
     _require_project(db, project_id)
     ensure_stage(ctx, project_id, {"params_pending", "writing", "completed"})
 
-    def _patch() -> dict:
+    def _patch() -> tuple[dict, list[dict]]:
+        conn = db.conn()
         repo = ParamsRepo(db)
         item = repo.get(item_id)
         if item is None or item["project_id"] != project_id:
@@ -166,22 +171,42 @@ async def patch_param(project_id: str, item_id: str, body: PatchParam,
                 fields["original_value"] = item["value"]
         if "canonical_name" in fields:
             fields["canonical_name"] = normalize_name(fields["canonical_name"])
-        updated = repo.update_item(item_id, **fields)
-        if updated is None:
-            raise ApiError(404, "param_not_found", f"参数不存在: {item_id}")
-        return updated
+        # §9.5 触发判定用变更前快照（裁决 2）；参数更新与联动同事务（裁决 1）
+        key_changed = any(k in fields and fields[k] != item[k]
+                          for k in ("value", "unit", "canonical_name"))
+        conn.execute("BEGIN")
+        try:
+            updated = repo.update_item(item_id, **fields)
+            if updated is None:
+                raise ApiError(404, "param_not_found", f"参数不存在: {item_id}")
+            hits: list[dict] = []
+            if (key_changed and item["status"] in ("confirmed", "modified")
+                    and ProjectRepo(db).get_stage(project_id)
+                    in ("writing", "completed")):
+                hits = link_stale_chapters(db, project_id, item, updated)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        return updated, hits
 
     try:
-        updated = await asyncio.to_thread(_patch)
+        updated, stale_hits = await asyncio.to_thread(_patch)
     except sqlite3.IntegrityError as e:
         # §5.6：UNIQUE 冲突转业务错误（message 指出冲突项）
         raise ApiError(422, "validation_error",
                        f"与既有参数冲突（同名同单位同值已存在）: {e}") from None
-    # §9.5 章节 stale 联动在切片 7 落地（stage=writing/completed 且此前 confirmed）
     publish(ctx, project_id, "params.updated",
             {"item_id": item_id, "status": updated["status"],
              "counts": await asyncio.to_thread(ParamsRepo(db).counts_by_status,
                                                project_id)})
+    for h in stale_hits:
+        publish(ctx, project_id, "chapter.stale",
+                {"chapter_id": h["chapter_id"],
+                 "reasons": [{k: h["reason"][k]
+                              for k in ("param_id", "name",
+                                        "old_value", "new_value")}]})
     return _item_public(updated, set())
 
 
