@@ -4,8 +4,10 @@
 文件后半（Agent ReAct 循环 + 白名单校验 + 入库 + SSE + stage 迁移）。
 """
 
+import asyncio
 import json
 import re
+import sqlite3
 import unicodedata
 
 from solution_writer.app_context import AppContext
@@ -13,10 +15,37 @@ from solution_writer.events import publish
 from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
+from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.retrieval_tools import wrap_search_ranked
 
 __all__ = ["filter_suppressed", "merge_candidates", "normalize_name",
-           "run_params_extract", "truncate_candidates"]
+           "run_params_extract", "store_extracted_candidates",
+           "truncate_candidates"]
+
+
+def store_extracted_candidates(db, project_id: str, rows: list[dict]) -> int:
+    """重抽取入库（§6.3，审查修复 C2）：单事务——先删全部 candidate，
+    再跳过与既有 (规范名,单位,值) 相同的新候选（含 rejected 抑制与
+    confirmed/modified/user 行去重），余下 bulk 插入。
+
+    调用方经一次 asyncio.to_thread 进入（CLAUDE.md 事务规则：跨 to_thread
+    可能换连接，事务必须整体在一个同步函数内）。返回实际插入数。
+    """
+    conn = db.conn()
+    repo = ParamsRepo(db)
+    conn.execute("BEGIN")
+    try:
+        repo.delete_candidates(project_id)
+        existing = repo.find_existing_keys(project_id)
+        fresh = [r for r in rows
+                 if (r["canonical_name"], r["unit"], r["value"]) not in existing]
+        repo.bulk_insert_candidates(project_id, fresh)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return len(fresh)
+
 
 _CITATION_CAP = 5
 _TRUNCATE_LIMIT_DEFAULT = 60
@@ -45,11 +74,15 @@ _EXTRACT_PROMPT = """你是技术方案参数提取助手。目标：在项目�
 
 
 def normalize_name(name: str) -> str:
-    """§9.2：去首尾空白、合并连续空白、全角数字字母与括号转半角；转小写。"""
+    """§9.2 逐字：去首尾空白、合并连续空白、全角数字字母与括号转半角。
+
+    不做小写化（审查修复 I10：规格三条归一规则无大小写转换，
+    「S12700E」等型号的大小写是用户可见语义）。
+    """
     s = name.strip()
     s = unicodedata.normalize("NFKC", s)            # 全角空格/字符 → 半角（标准 NFKC）
     s = re.sub(r"\s+", " ", s)
-    return s.lower()
+    return s
 
 
 def _merge_citations(a: list, b: list) -> list:
@@ -104,7 +137,7 @@ def merge_candidates(raw_items: list[dict]) -> tuple[list[dict], set[tuple]]:
     return cands, conflict_keys
 
 
-def truncate_candidates(cands: list[dict], conflict_keys: set[tuple],
+def truncate_candidates(cands: list[dict],
                         limit: int = _TRUNCATE_LIMIT_DEFAULT) -> tuple[list[dict], int]:
     """§9.3 截断：非冲突项按 occurrences 降序、首次出现顺序保留 limit 条；
     冲突项不占额度全保留。返回 (保留列表, 丢弃数)。"""
@@ -136,94 +169,118 @@ def _extract_json(text: str) -> dict:
 async def run_params_extract(ctx: AppContext, project_id: str, run_id: str) -> None:
     """抽取编排协程（BackgroundTask 入口；docs/m2-design.md §9/§13.1）。
 
-    run 审计（§5.5）；SSE started/completed/failed（§7）；失败 → run
-    failed(model_error) 且 stage 保持不变（§5.1）；成功 → materials→params_pending。
+    - 与解析共用项目锁（§5.5/D35，审查修复 I9）；
+    - run 审计（§5.5）；SSE started/completed/failed（§7）；
+    - 失败 → run failed 且 stage 保持不变（§5.1）；错误分类：DB 错误 →
+      internal_error，模型/JSON/工具异常 → model_error(retryable)；
+    - 成功 → materials→params_pending（重抽取不回退）。
     """
     from agentscope.agent import Agent
     from agentscope.message import Msg
-    from agentscope.tool import FunctionTool
+    from agentscope.permission import PermissionBehavior, PermissionDecision
+    from agentscope.tool import FunctionTool, Toolkit
 
     settings = ctx.settings
     runs = RunsRepo(ctx.db)
     publish(ctx, project_id, "params.extract.started", {"run_id": run_id})
-    whitelist: set[str] = set()
-    try:
-        ranked = wrap_search_ranked(ctx, project_id, whitelist=whitelist)
-        from agentscope.permission import PermissionBehavior, PermissionDecision
+    # 审查修复 I5：白名单存 citation 串 → hit 结构（结构化引用可落库）
+    whitelist: dict[str, dict] = {}
 
-        tool = FunctionTool(
-            func=lambda query, category=None, top_k=5: ranked(query, category, top_k),
-            name="search_ranked",
-            description="关键词 ranked 检索，返回带 citation 的片段",
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "category": {"type": "string"},
-                    "top_k": {"type": "integer"},
-                },
-                "required": ["query"],
-            },
-            # D26 单用户本地 + 服务端编排内部工具循环：无用户交互层，显式放行
-            # （默认 ASK 会让 Agent.reply 挂起等待确认）
-            permission=PermissionDecision(behavior=PermissionBehavior.ALLOW,
-                                          message=""))
-        from agentscope.tool import Toolkit
-
-        tk = Toolkit()
-        await tk.add_tool(tool)
-        agent = Agent(name="extractor", system_prompt=_EXTRACT_PROMPT,
-                      model=ctx.model_factory(), toolkit=tk)
-        reply = await agent.reply(Msg(name="user", role="user", content=[{"type": "text", "text": "开始抽取本项目参数"}]))
-        text = reply.get_text_content() or ""
-        data = _extract_json(text)
-        raw_items = []
-        for i, p in enumerate(data.get("params", [])):
-            raw_items.append({
-                "canonical_name": normalize_name(str(p.get("name", ""))),
-                "unit": str(p.get("unit", "")).strip(),
-                "value": str(p.get("value", "")),
-                "kind": p.get("kind", "item"),
-                "citations": list(p.get("citations", [])),
-                "note": "", "first_seq": i,
-            })
-
-        # 后处理链（§9.3/§9.4）
-        cands, conflict_keys = merge_candidates(raw_items)
-        rejected = ParamsRepo(ctx.db).find_suppressed_keys(project_id)
-        cands = filter_suppressed(cands, rejected)
-        kept, truncated = truncate_candidates(
-            cands, conflict_keys, limit=settings.param_candidate_limit)
-
-        # 引用白名单校验（§9.2）：白名单外丢弃 + note 标记；citations 截 5
-        rows = []
-        for c in kept:
-            verified = [c for c in c["citations"] if c in whitelist]
-            note = c["note"]
-            if len(verified) < len(c["citations"]):
-                note = (note + " citation_unverified").strip()
-            rows.append({"canonical_name": c["canonical_name"], "unit": c["unit"],
-                         "value": c["value"], "kind": c["kind"],
-                         "occurrences": c["occurrences"],
-                         "citations_json": json.dumps(verified, ensure_ascii=False),
-                         "note": note})
-        ParamsRepo(ctx.db).bulk_insert_candidates(project_id, rows)
-
-        conflict_count = len(conflict_keys)
-        runs.mark_finished(run_id, "succeeded", meta_json=json.dumps(
-            {"item_count": len(rows), "conflict_group_count": conflict_count,
-             "truncated": truncated}, ensure_ascii=False))
-        publish(ctx, project_id, "params.extract.completed", {
-            "run_id": run_id, "item_count": len(rows),
-            "conflict_group_count": conflict_count, "truncated": truncated})
-        # 阶段迁移（§5.1：materials → params_pending；重抽取不回退）
-        stage = ProjectRepo(ctx.db).get_stage(project_id)
-        if stage == "materials":
-            ProjectRepo(ctx.db).set_stage(project_id, "params_pending")
-            publish(ctx, project_id, "project.stage", {"stage": "params_pending"})
-    except Exception as e:  # noqa: BLE001 — 模型/解析/工具异常统一 model_error
-        runs.mark_finished(run_id, "failed", error_code="model_error",
-                           error_message=str(e) or type(e).__name__,
-                           meta_json=json.dumps({"retryable": True}))
+    def _fail(code: str, message: str, retryable: bool) -> None:
+        runs.mark_finished(run_id, "failed", error_code=code,
+                           error_message=message,
+                           meta_json=json.dumps({"retryable": retryable}))
         publish(ctx, project_id, "params.extract.failed",
-                {"run_id": run_id, "error_code": "model_error", "retryable": True})
+                {"run_id": run_id, "error_code": code, "retryable": retryable})
+
+    async with get_project_lock(ctx, project_id):
+        try:
+            ranked = wrap_search_ranked(ctx, project_id, whitelist=whitelist)
+            tool = FunctionTool(
+                func=lambda query, category=None, top_k=5: ranked(query, category, top_k),
+                name="search_ranked",
+                description="关键词 ranked 检索，返回带 citation 的片段",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "category": {"type": "string"},
+                        "top_k": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+                # D26 单用户本地 + 服务端编排内部工具循环：无用户交互层，显式放行
+                # （默认 ASK 会让 Agent.reply 挂起等待确认）
+                permission=PermissionDecision(behavior=PermissionBehavior.ALLOW,
+                                              message=""))
+            tk = Toolkit()
+            await tk.add_tool(tool)
+            model = ctx.model_factory("extract")
+            runs.set_model(run_id, getattr(model, "model", ""))   # 审计列（Minor）
+            agent = Agent(name="extractor", system_prompt=_EXTRACT_PROMPT,
+                          model=model, toolkit=tk)
+            reply = await agent.reply(Msg(
+                name="user", role="user",
+                content=[{"type": "text", "text": "开始抽取本项目参数"}]))
+            text = reply.get_text_content() or ""
+            data = _extract_json(text)
+            raw_items = []
+            for i, p in enumerate(data.get("params", [])):
+                raw_items.append({
+                    "canonical_name": normalize_name(str(p.get("name", ""))),
+                    "unit": str(p.get("unit", "")).strip(),
+                    "value": str(p.get("value", "")),
+                    "kind": p.get("kind", "item"),
+                    "citations": list(p.get("citations", [])),
+                    "note": "", "first_seq": i,
+                })
+
+            # 后处理链（§9.3/§9.4）
+            cands, conflict_keys = merge_candidates(raw_items)
+            cands = filter_suppressed(
+                cands, ParamsRepo(ctx.db).find_suppressed_keys(project_id))
+            kept, truncated = truncate_candidates(
+                cands, limit=settings.param_candidate_limit)
+
+            # 引用白名单校验（§9.2 + 审查修复 I5）：白名单外丢弃 + note 标记；
+            # 落库结构化 citation（§8.2「结构化 citation + 展示串」）
+            rows = []
+            for c in kept:
+                verified = [whitelist[s] for s in c["citations"] if s in whitelist]
+                note = c["note"]
+                if len(verified) < len(c["citations"]):
+                    note = (note + " citation_unverified").strip()
+                rows.append({
+                    "canonical_name": c["canonical_name"], "unit": c["unit"],
+                    "value": c["value"], "kind": c["kind"],
+                    "occurrences": c["occurrences"],
+                    "citations_json": json.dumps(
+                        [{"citation": h["citation"],
+                          "source_file_id": h["source_file_id"],
+                          "heading_path": h["heading_path"],
+                          "chunk_index": h["chunk_index"],
+                          "page_numbers": h["page_numbers"]} for h in verified],
+                        ensure_ascii=False),
+                    "note": note})
+            # 审查修复 C2：单事务入库（删 candidate → 既有键去重 → 插入）
+            inserted = await asyncio.to_thread(
+                store_extracted_candidates, ctx.db, project_id, rows)
+
+            conflict_count = len(conflict_keys)
+            runs.mark_finished(run_id, "succeeded", meta_json=json.dumps(
+                {"item_count": inserted, "extracted": len(rows),
+                 "conflict_group_count": conflict_count, "truncated": truncated},
+                ensure_ascii=False))
+            publish(ctx, project_id, "params.extract.completed", {
+                "run_id": run_id, "item_count": inserted,
+                "conflict_group_count": conflict_count, "truncated": truncated})
+            # 阶段迁移（§5.1：materials → params_pending；重抽取不回退）
+            stage = ProjectRepo(ctx.db).get_stage(project_id)
+            if stage == "materials":
+                ProjectRepo(ctx.db).set_stage(project_id, "params_pending")
+                publish(ctx, project_id, "project.stage",
+                        {"stage": "params_pending"})
+        except sqlite3.Error as e:                 # DB 错误非模型问题（审查 Minor）
+            _fail("internal_error", str(e) or type(e).__name__, retryable=True)
+        except Exception as e:  # noqa: BLE001 — 模型/JSON/工具异常统一 model_error
+            _fail("model_error", str(e) or type(e).__name__, retryable=True)

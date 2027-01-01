@@ -6,7 +6,12 @@
   → 与 ranked 同构的 citation（D12 溯源不因通道而弱化）。
 """
 
+from pathlib import Path
+
 from solution_writer.app_context import AppContext
+from solution_writer.repositories.chunks import ChunkRepo
+from solution_writer.repositories.files import FileRepo
+from solution_writer.repositories.images import ImageRepo
 from solution_writer.services.citation import build_citation, citation_display
 from solution_writer.services.search import search_project
 
@@ -16,11 +21,15 @@ __all__ = ["locate_chunk", "wrap_search_ranked"]
 def locate_chunk(ctx: AppContext, project_id: str, file: str, line: int) -> dict:
     """§9.1 契约：file 相对 workdir（<fid>/parsed/full.md），line 1 起行号。
 
-    行首偏移 → project 级反查 char_start <= off < char_end 的块 → citation
-    与块摘要；未命中任何块返回 {"error": "line_not_in_chunk"}。
+    审查修复 I4：char_start/char_end 是**每文件内**偏移——file 首段即 fid，
+    反查必须按 source_file_id 过滤（多文件项目下项目级反查会命中错误文件）。
+    SQL 经 ChunkRepo.find_by_offset（D15）；未命中返回 line_not_in_chunk。
     """
-
-    md_path = (ctx.settings.data_dir / "projects" / project_id / "files" / file)
+    fid = file.split("/", 1)[0]
+    src = FileRepo(ctx.db).get(fid)
+    if src is None or src["project_id"] != project_id:
+        return {"error": "line_not_in_chunk"}
+    md_path = Path(ctx.settings.data_dir) / "projects" / project_id / "files" / file
     if not md_path.is_file():
         return {"error": "line_not_in_chunk"}
     text = md_path.read_text(encoding="utf-8")
@@ -29,34 +38,34 @@ def locate_chunk(ctx: AppContext, project_id: str, file: str, line: int) -> dict
         return {"error": "line_not_in_chunk"}
     offset = sum(len(ln) for ln in lines[: line - 1])
 
-    row = ctx.db.conn().execute(
-        "SELECT c.*, f.category AS _category, f.original_filename AS _fname"
-        " FROM chunks c JOIN source_files f ON f.id = c.source_file_id"
-        " WHERE c.project_id = ? AND c.char_start <= ? AND c.char_end > ?"
-        " ORDER BY c.char_start LIMIT 1",
-        (project_id, offset, offset)).fetchone()
-    if row is None:
+    chunk = ChunkRepo(ctx.db).find_by_offset(project_id, fid, offset)
+    if chunk is None:
         return {"error": "line_not_in_chunk"}
-    r = dict(row)
     cite = build_citation(
-        source_file_id=r["source_file_id"], category=r["_category"],
-        original_filename=r["_fname"], heading_path=r["heading_path"],
-        chunk_index=r["chunk_index"], page_numbers=r["page_numbers"])
-    text_preview = r["text"][:400]
+        source_file_id=fid, category=src["category"],
+        original_filename=src["original_filename"],
+        heading_path=chunk["heading_path"], chunk_index=chunk["chunk_index"],
+        page_numbers=chunk["page_numbers"])
+    images = ImageRepo(ctx.db).list_by_chunk_ids([chunk["id"]]).get(chunk["id"], [])
     return {"citation": citation_display(cite), "citation_fields": cite,
-            "heading_path": r["heading_path"], "chunk_index": r["chunk_index"],
-            "text": text_preview, "images": []}
+            "heading_path": chunk["heading_path"],
+            "chunk_index": chunk["chunk_index"],
+            "text": chunk["text"][:400], "images": images}
 
 
 def wrap_search_ranked(ctx: AppContext, project_id: str,
-                       whitelist: set[str] | None = None):
-    """返回 ranked 检索可调用（§9.1）；命中 citation 并入 whitelist（§9.2 白名单）。"""
+                       whitelist: dict[str, dict] | None = None):
+    """返回 ranked 检索可调用（§9.1）。
+
+    命中 citation 并入 whitelist（§9.2 白名单；审查修复 I5：dict 存
+    citation 串 → hit 结构，抽取入库时可落结构化引用而非仅展示串）。
+    """
 
     def search_ranked(query: str, category: str | None = None, top_k: int = 5) -> dict:
         hits = search_project(ctx.db, project_id, query, top_k=top_k, category=category)
         if whitelist is not None:
             for h in hits:
-                whitelist.add(h["citation"])
+                whitelist[h["citation"]] = h
         return {"hits": hits}
 
     return search_ranked

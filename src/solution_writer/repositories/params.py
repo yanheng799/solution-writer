@@ -32,6 +32,27 @@ class ParamsRepo:
             ids.append(item_id)
         return ids
 
+    def create_user_item(self, project_id: str, *, canonical_name: str,
+                         value: str, unit: str = "", note: str = "") -> dict:
+        """用户新增项（§9.4）：status=modified、source=user、citations=[]，单条原子。"""
+        item_id = new_id()
+        now = utc_now()
+        self._db.conn().execute(
+            "INSERT INTO param_items (id, project_id, canonical_name, unit, value,"
+            " kind, occurrences, status, source, citations_json, note,"
+            " created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'item', 1, 'modified', 'user', '[]', ?, ?, ?)",
+            (item_id, project_id, canonical_name, unit, value, note, now, now))
+        return self.get(item_id)  # type: ignore[return-value]
+
+    def conflict_group_keys(self, project_id: str) -> set[tuple]:
+        """冲突组键集（T-10 派生）：同 (canonical_name, unit) 下 DISTINCT value > 1。"""
+        rows = self._db.conn().execute(
+            "SELECT canonical_name, unit FROM param_items WHERE project_id = ?"
+            " GROUP BY canonical_name, unit HAVING COUNT(DISTINCT value) > 1",
+            (project_id,)).fetchall()
+        return {(r["canonical_name"], r["unit"]) for r in rows}
+
     def list_by_project(self, project_id: str) -> list[dict]:
         """清单（A2 同名相邻：canonical_name, unit, value 升序）。"""
         rows = self._db.conn().execute(
@@ -66,6 +87,17 @@ class ParamsRepo:
             f"UPDATE param_items SET {assignments}, updated_at = ? WHERE id = ?",
             (*fields.values(), utc_now(), item_id))
         return self.get(item_id)
+
+    def find_existing_keys(self, project_id: str) -> set[tuple]:
+        """全部既有行的 (canonical_name, unit, value) 集合（不分状态）。
+
+        重抽取去重用（§6.3：新候选与既有键相同则跳过；rejected 抑制是其子集）。
+        调用方负责事务包裹。
+        """
+        rows = self._db.conn().execute(
+            "SELECT canonical_name, unit, value FROM param_items WHERE project_id = ?",
+            (project_id,)).fetchall()
+        return {(r["canonical_name"], r["unit"], r["value"]) for r in rows}
 
     def find_suppressed_keys(self, project_id: str) -> set[tuple]:
         """rejected 行的 (canonical_name, unit, value) 集合（§9.4 抑制后续抽取）。"""

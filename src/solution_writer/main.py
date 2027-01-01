@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
         db=db, settings=settings,
         parser_provider_factory=parser_provider_factory or (
             lambda: MinerUProvider(settings)),
-        model_factory=model_factory or (lambda: build_model(settings, "writing")))
+        model_factory=model_factory or (lambda purpose: build_model(settings, purpose)))
     install_error_handlers(app)
     app.include_router(projects_api.router, prefix="/api/projects", tags=["projects"])
     app.include_router(

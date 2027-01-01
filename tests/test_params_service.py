@@ -9,8 +9,9 @@ from solution_writer.services.params import (
 
 def test_normalize_name():
     assert normalize_name("  工期　（总）  ") == "工期 (总)"  # 全角空格→半角空格后合并连续
-    assert normalize_name("ＡＢＣ１２３") == "abc123"
+    assert normalize_name("ＡＢＣ１２３") == "ABC123"   # NFKC 转半角，不小写（I10）
     assert normalize_name("a  b　c") == "a b c"
+    assert normalize_name("S12700E 光模块") == "S12700E 光模块"  # 大小写保留
 
 
 def _item(name, value, unit="", *, seq=0, kind="item", citations=None):
@@ -42,8 +43,8 @@ def test_truncate_non_conflict_by_occurrences_conflict_exempt():
     items = ([_item(f"参数{i}", "v", seq=i * 2, ) for i in range(70)] +
              [_item("工期", f"{v}", "天", seq=200 + j) for j, v in enumerate(["90", "120"])])
     # 给前 60 个非冲突项做出现次数区分：只有前 60 保留（occurrences 全 1 → 首次出现序）
-    cands, conflicts = merge_candidates(items)
-    kept, truncated = truncate_candidates(cands, conflicts, limit=60)
+    cands, _conflicts = merge_candidates(items)
+    kept, truncated = truncate_candidates(cands, limit=60)
     assert len(kept) == 62                                  # 60 非冲突 + 2 冲突（不占额度）
     assert truncated == len(cands) - 62
 

@@ -28,5 +28,5 @@ def build_model(settings: Settings, purpose: str) -> DashScopeChatModel:
         credential=DashScopeCredential(api_key=settings.dashscope_api_key or "unset"),
         model=model_name,
         stream=purpose == "writing",
-        parameters={"temperature": temperature},
+        parameters=DashScopeChatModel.Parameters(temperature=temperature),
     )

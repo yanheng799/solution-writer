@@ -17,7 +17,7 @@ MD = ("# 2.1 网络架构\n\n"
 def _seed(make_app, fake_model):
     fake_provider = FakeProvider(zip_bytes=make_parsed_zip(md=MD))
     app = make_app(provider_factory=lambda: fake_provider,
-                   model_factory=lambda: fake_model,
+                   model_factory=lambda purpose: fake_model,
                    mineru_api_token="tok", dashscope_api_key="ds-tok",
                    poll_base_interval=0.01)
     ctx = app.state.ctx
@@ -47,7 +47,7 @@ def test_extract_happy_path_whitelist_and_stage(make_app):
 
     # 先造脚本：需要先知道工具真实 citation 串——用 wrap 直查一次
     probe_app = make_app(provider_factory=lambda: FakeProvider(),
-                         model_factory=lambda: FakeModel(script=[]))
+                         model_factory=lambda purpose: FakeModel(script=[]))
     probe_ctx = probe_app.state.ctx
     probe_pid = ProjectRepo(probe_ctx.db).create("probe")["id"]
     probe_fid = _add_file(probe_app, probe_pid, fid="probe-f1")
@@ -55,7 +55,7 @@ def test_extract_happy_path_whitelist_and_stage(make_app):
     ChunkRepo(probe_ctx.db).bulk_insert(probe_pid, probe_fid, [
         {"chunk_index": 0, "heading_path": "2.1 网络架构", "text": MD.strip(),
          "page_numbers": "3", "char_start": 0, "char_end": len(MD)}])
-    wl_probe: set[str] = set()
+    wl_probe: dict[str, dict] = {}
     wrap_search_ranked(probe_ctx, probe_pid, whitelist=wl_probe)("工期", top_k=3)
     tool_citation = next(iter(wl_probe))
 
@@ -86,11 +86,12 @@ def test_extract_happy_path_whitelist_and_stage(make_app):
     body = items["items"]
     assert len(body) == 2
     by_name = {r["canonical_name"]: r for r in body}
-    # 白名单内引用保留
-    assert "工期 90" in by_name["工期"]["citations_json"] or \
-        tool_citation[:12] in by_name["工期"]["citations_json"]
+    # 白名单内引用保留（I5：结构化 citations，含 citation 展示串与溯源字段）
+    cites = by_name["工期"]["citations"]
+    assert cites and cites[0]["citation"] == tool_citation
+    assert cites[0]["heading_path"] and "source_file_id" in cites[0]
     # 白名单外引用丢弃 + note 标记（审查重点 1）
-    assert "幻觉文件" not in by_name["预算"]["citations_json"]
+    assert by_name["预算"]["citations"] == []
     assert "citation_unverified" in by_name["预算"]["note"]
     # stage 迁移（§5.1）
     assert ctx.db.conn().execute(
@@ -141,3 +142,94 @@ def test_extract_busy_409(make_app):
     resp = client.post(f"/api/projects/{pid}/params/extract")
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "params_busy"
+
+
+def test_reextract_replaces_candidates_no_unique_crash(make_app):
+    # 审查修复 C2：同项目连续 extract 两次——第二次先删 candidate、
+    # 与既有 (name,unit,value) 去重，不撞 UNIQUE、不留半写入脏数据
+    from solution_writer.repositories.runs import RunsRepo
+
+    def build_script(tc):
+        return [
+            ChatResponse(content=[ToolCallBlock(id="t1", type="tool_call",
+                                                name="search_ranked",
+                                                input=json.dumps({"query": "工期"}))],
+                         is_last=False),
+            ChatResponse(content=[TextBlock(type="text", text=json.dumps(
+                {"params": [{"kind": "item", "name": "工期", "value": "90",
+                             "unit": "天", "citations": [tc]}]},
+                ensure_ascii=False))], is_last=True),
+        ]
+
+    probe_app = make_app(model_factory=lambda purpose: FakeModel(script=[]))
+    pctx = probe_app.state.ctx
+    ppid = ProjectRepo(pctx.db).create("probe")["id"]
+    pfid = _add_file(probe_app, ppid, fid="pf-re")
+    from solution_writer.repositories.chunks import ChunkRepo
+    ChunkRepo(pctx.db).bulk_insert(ppid, pfid, [
+        {"chunk_index": 0, "heading_path": "2.1", "text": MD.strip(),
+         "page_numbers": "", "char_start": 0, "char_end": len(MD)}])
+    from solution_writer.services.retrieval_tools import wrap_search_ranked
+    wl: dict = {}
+    wrap_search_ranked(pctx, ppid, whitelist=wl)("工期", top_k=3)
+    tc = next(iter(wl))
+
+    fake_model = FakeModel(script=build_script(tc))
+    app, client, pid = _seed(make_app, fake_model)
+    ctx = app.state.ctx
+
+    r1 = client.post(f"/api/projects/{pid}/params/extract")
+    run1 = RunsRepo(ctx.db).get(r1.json()["run_id"])
+    assert run1["status"] == "succeeded"
+    assert ctx.db.conn().execute(
+        "SELECT COUNT(*) FROM param_items WHERE project_id=?", (pid,)).fetchone()[0] == 1
+
+    # 第二次抽取（stage=params_pending 允许）：candidate 先删后插、同元组去重
+    fake_model._queue = build_script(tc)
+    fake_model._last = build_script(tc)[-1]
+    r2 = client.post(f"/api/projects/{pid}/params/extract")
+    assert r2.status_code == 202
+    run2 = RunsRepo(ctx.db).get(r2.json()["run_id"])
+    assert run2["status"] == "succeeded", run2["error_message"]
+    assert ctx.db.conn().execute(
+        "SELECT COUNT(*) FROM param_items WHERE project_id=?", (pid,)).fetchone()[0] == 1
+
+    # 用户确认后再抽取：confirmed 行保留，同元组候选跳过（不撞 UNIQUE）
+    item = client.get(f"/api/projects/{pid}/params").json()["items"][0]
+    client.patch(f"/api/projects/{pid}/params/{item['id']}", json={"status": "confirmed"})
+    fake_model._queue = build_script(tc)
+    fake_model._last = build_script(tc)[-1]
+    r3 = client.post(f"/api/projects/{pid}/params/extract")
+    run3 = RunsRepo(ctx.db).get(r3.json()["run_id"])
+    assert run3["status"] == "succeeded", run3["error_message"]
+    rows = ctx.db.conn().execute(
+        "SELECT status FROM param_items WHERE project_id=?", (pid,)).fetchall()
+    assert len(rows) == 1 and rows[0]["status"] == "confirmed"   # 无新 candidate 重复行
+
+
+def test_extract_waits_for_project_lock(make_app):
+    # 审查修复 I9：抽取与解析共用项目锁（§5.5/D35）——锁被占时抽取等待
+    import asyncio as _a
+
+    from solution_writer.repositories.runs import RunsRepo
+    from solution_writer.services.ingest import get_project_lock
+    from solution_writer.services.params import run_params_extract
+
+    fake_model = FakeModel(script=[
+        ChatResponse(content=[TextBlock(type="text", text='{"params": []}')],
+                     is_last=True)])
+    app, _client, pid = _seed(make_app, fake_model)
+    ctx = app.state.ctx
+
+    async def scenario():
+        lock = get_project_lock(ctx, pid)
+        await lock.acquire()
+        run = RunsRepo(ctx.db).create(pid, "params_extract")
+        task = _a.create_task(run_params_extract(ctx, pid, run["id"]))
+        await _a.sleep(0.2)
+        assert not task.done()                       # 锁被占 → 抽取等待
+        lock.release()
+        await _a.wait_for(task, timeout=5)
+        return RunsRepo(ctx.db).get(run["id"])["status"]
+
+    assert _a.run(scenario()) == "succeeded"
