@@ -192,6 +192,35 @@ def test_runs_chapter_id_set_null_on_chapter_delete(db, pid):
     assert repo.get(run["id"])["chapter_id"] is None        # ON DELETE SET NULL
 
 
+def test_runs_try_create_chapter_meta_and_busy(db, pid):
+    # M2-5：try_create 携带 chapter_id/meta_json；在途时第二次返回 None（单事务）
+    import json
+    repo = RunsRepo(db)
+    cid = _chapter(db, pid)
+    run = repo.try_create(pid, "chapter", chapter_id=cid,
+                          meta_json=json.dumps({"rewrite_instruction": "改短"}))
+    assert run["chapter_id"] == cid
+    assert json.loads(run["meta_json"])["rewrite_instruction"] == "改短"
+    assert repo.try_create(pid, "chapter") is None
+    repo.mark_finished(run["id"], "succeeded")
+    assert repo.try_create(pid, "outline") is not None
+
+
+def test_chapters_list_full_counts_and_review_applied(db, pid):
+    # M2-5：list_full 含正文供 API 派生；counts 统计；mark_review_applied
+    repo = ChaptersRepo(db)
+    c1 = _chapter(db, pid, order=1, status="confirmed")
+    c2 = _chapter(db, pid, order=2, status="pending")
+    repo.update(c1, content_md="# 章1\n正文", summary="摘要")
+    rows = repo.list_full(pid)
+    assert [r["id"] for r in rows] == [c1, c2]
+    assert rows[0]["content_md"] == "# 章1\n正文"
+    assert repo.counts(pid) == {"chapters_total": 2, "chapters_confirmed": 1}
+    rev = repo.add_review(c2, 0, "[]", "v0", applied=0)
+    repo.mark_review_applied(rev["id"])
+    assert repo.list_reviews(c2)[0]["applied"] == 1
+
+
 # ── ProjectsRepo stage ────────────────────────────────
 
 

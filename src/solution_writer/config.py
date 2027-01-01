@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     context_summary_budget: int = 3600       # 前序摘要预算（字符，§11.4）
     summary_max_tokens: int = 512            # 摘要/压缩输出上限（§11.3）
     chapter_target_chars: int | None = None  # 空=模板各章中位数，无模板回退 2000（§13.3）
+    chapter_max_tokens: int = 4096           # 单次写作输出上限（影响续写触发，§15）
+    max_rewrites: int = 2                    # 自动重写次数上限（§11.5）
+    max_continuations: int = 2               # 自动续写次数上限（§11.6）
     fts_tokenizer: str = "trigram"
     mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")
     dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")

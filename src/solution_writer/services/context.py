@@ -196,9 +196,11 @@ def resolve_target_chars(ctx: AppContext, project_id: str,
 
 async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: dict,
                                    experiences: list[dict] | None = None) -> dict:
-    """切片 5 流水线装配入口：五块文本 + target_chars（填 §13.3 模板）。
+    """切片 5 流水线装配入口：五块文本 + 截断后的本章要点 + target_chars。
 
-    经验召回切片 6 接入；当前调用方传条目列表（默认空）。
+    `outline_note` 为按 §11.2 截断至 300 字的本章要点（写作提示词与评审输入
+    都应使用它，而非章节的原始 note）。经验召回切片 6 接入；当前调用方传
+    条目列表（默认空）。
     """
     import asyncio
 
@@ -215,6 +217,7 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
     note = chapter.get("outline_note", "")[:_CHAPTER_NOTE_LIMIT]
     return {
         "outline_toc": build_outline_toc(chapters),
+        "outline_note": note,
         "chapter_block": f"{chapter['title']}\n{note}".rstrip(),
         "params_block": format_params_block(selected, conflict_keys),
         "summaries": summaries,

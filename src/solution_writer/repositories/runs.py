@@ -25,7 +25,8 @@ class RunsRepo:
             (run_id, project_id, chapter_id, kind, model, meta_json, now, now))
         return self.get(run_id)  # type: ignore[return-value]
 
-    def try_create(self, project_id: str, kind: str) -> dict | None:
+    def try_create(self, project_id: str, kind: str, chapter_id: str | None = None,
+                   meta_json: str = "{}") -> dict | None:
         """单事务「查在途 + 创建」（§5.5 拒绝而非排队的 TOCTOU 收口，审查修复 I3）。
 
         已有同项目 running run → 返回 None（端点转 409 params_busy）。
@@ -44,8 +45,8 @@ class RunsRepo:
             conn.execute(
                 "INSERT INTO writing_runs (id, project_id, chapter_id, kind, status,"
                 " model, meta_json, started_at, updated_at)"
-                " VALUES (?, ?, NULL, ?, 'running', '', '{}', ?, ?)",
-                (run_id, project_id, kind, now, now))
+                " VALUES (?, ?, ?, ?, 'running', '', ?, ?, ?)",
+                (run_id, project_id, chapter_id, kind, meta_json, now, now))
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
