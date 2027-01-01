@@ -47,6 +47,20 @@ class ChunkRepo:
 
     # ------------------------------------------------- 检索分流（§9.1）
 
+    def find_by_offset(self, project_id: str, source_file_id: str,
+                       offset: int) -> dict | None:
+        """按文件内字符偏移反查块（M2 locate_chunk，§9.1）。
+
+        char_start/char_end 是每文件内偏移——必须按 source_file_id 过滤
+        （审查修复 I4：项目级反查在多文件项目会命中错误文件的块）。
+        """
+        row = self._db.conn().execute(
+            "SELECT * FROM chunks WHERE project_id = ? AND source_file_id = ?"
+            " AND char_start <= ? AND char_end > ?"
+            " ORDER BY char_start DESC LIMIT 1",
+            (project_id, source_file_id, offset, offset)).fetchone()
+        return dict(row) if row else None
+
     def search(self, project_id: str, query: str, top_k: int = 5,
                category: str | None = None) -> list[dict]:
         r"""查询分流：词条 ≥3 字符进 FTS MATCH（bm25 升序，score=-bm25）；<3 字符

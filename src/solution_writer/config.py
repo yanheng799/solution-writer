@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     poll_base_interval: float = 3.0  # 轮询起始间隔秒，×1.5 封顶 15s（§10.3）
     heartbeat_seconds: float = 15.0  # SSE 心跳间隔（§6.2）
     submit_retry_base_seconds: float = 1.0  # 提交重试退避基值，×4^n → 1s/4s/16s（§10.4）
+    # M2（docs/m2-design.md §15）
+    model: str = 'qwen-plus'
+    model_strong: str = 'qwen-max'
+    param_retrieval: str = 'ranked'          # ranked / agentic / both（D28）
+    param_candidate_limit: int = 60          # 非冲突候选上限（A2）
+    temperature_writing: float = 0.6
+    temperature_review: float = 0.2          # 评审/摘要/经验/抽取/压缩共用
+    temperature_outline: float = 0.4         # 大纲生成（§19-1 暂定）
     fts_tokenizer: str = "trigram"
     mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")
     dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")
