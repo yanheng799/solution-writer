@@ -97,14 +97,14 @@ def create_param(project_id: str, body: NewParam,
                  ctx: Annotated[AppContext, Depends(get_ctx)],
                  db: Annotated[Database, Depends(get_db)]) -> dict:
     _require_project(db, project_id)
-    row = ParamsRepo(db).bulk_insert_candidates(project_id, [
+    item_id = ParamsRepo(db).bulk_insert_candidates(project_id, [
         {"canonical_name": body.canonical_name, "unit": body.unit,
-         "value": body.value, "note": body.note}])[0]
-    item = ParamsRepo(db).get(row)
+         "value": body.value, "note": body.note, "source": "user"}])[0]
     # 用户新增固定 modified + source=user（§9.4）——bulk 默认 candidate，覆写
-    item = ParamsRepo(db).update_item(item_id=row["id"], status="modified") or item
+    item = ParamsRepo(db).update_item(item_id, status="modified") or \
+        ParamsRepo(db).get(item_id)
     publish(ctx, project_id, "params.updated",
-            {"item_id": row["id"], "status": "modified",
+            {"item_id": item_id, "status": "modified",
              "counts": ParamsRepo(db).counts_by_status(project_id)})
     return item  # type: ignore[return-value]
 
