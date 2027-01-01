@@ -1,0 +1,8 @@
+{
+  "project_id": "TODO: 填评测项目 id（import_corpus 输出的 PID）",
+  "items": [
+    {"name": "TODO: 参数名（如 工期）", "value": "TODO: 值（如 90）", "unit": "TODO: 单位（如 天）"},
+    {"name": "TODO: 冲突样本同名甲", "value": "TODO: 值甲", "unit": ""},
+    {"name": "TODO: 冲突样本同名甲", "value": "TODO: 值乙（同名不同值）", "unit": ""}
+  ]
+}

@@ -114,6 +114,12 @@ class ParamsRepo:
             (project_id,))
         return cur.rowcount
 
+    def delete_by_project(self, project_id: str) -> int:
+        """评测清场（切片 8 裁决 3）：删该项目全部参数行，仅限临时库副本调用。"""
+        cur = self._db.conn().execute(
+            "DELETE FROM param_items WHERE project_id = ?", (project_id,))
+        return cur.rowcount
+
     def accept_all_candidates(self, project_id: str) -> int:
         """一键全采纳：candidate → confirmed（§9.4）。"""
         cur = self._db.conn().execute(

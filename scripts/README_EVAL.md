@@ -75,3 +75,32 @@ uv run python scripts/eval_retrieval.py
   - `±800`：该串是全项目名称的泛在串（53 块/34 章节），bm25 排序无法收敛到单一章节 → 换成标准号 `DL/T 5235`（9 块，8 块集中于 16.4 节）。
   - `C25`：trigram 命中含同名但语义不同的串（表格编号等，16 块/14 章节）→ 换成 `C25混凝土`（1 块，2.2.1 节）。
   - 启示：**溯源类查询应取「稀有 + 语义完整」的串**，泛在数字串不适合做标注锚点。
+
+## 参数抽取 A/B 评测（docs/m2-design.md §9.6，M2 切片 8 骨架）
+
+> 2027-01-01 裁决：真实 A/B 跑数与达标线回填**暂缓**——骨架已就绪，标注完成后另行执行。
+
+### 用法
+
+```bash
+uv run python scripts/eval_params.py --project <pid> --mode ranked,agentic
+```
+
+- `--mode` 逗号分隔：`ranked` / `agentic` / `both`（对应 `SOLUTION_WRITER_PARAM_RETRIEVAL` 三通道）。
+- 每个模式在**临时库副本**上清场重抽（sqlite backup，不污染生产库；文件只读生产 data_dir）。
+- 输出：控制台逐模式 precision/recall/F1 + 冲突组保留多值情况 + 漏抽/误抽明细；
+  明细 JSON 落 `test_data/params_eval_result.json`（gitignore 目录）。
+
+### 标注（scripts/params_eval.json，入库）
+
+把 TODO 占位替换为真实标注：
+
+- `project_id` = 已入库语料项目 id（`import_corpus.py` 输出），须与 `--project` 一致。
+- 建议 ≥1 个项目、≥20 条参数，含 ≥3 条**同名不同值**冲突样本、≥1 个同构表格。
+- 匹配键 = (归一化 name, 归一化 value)：strip / NFKC 全角转半角 / 合并空白，不数值换算。
+- 占位未替换时脚本打印指引退出 0（不调模型）；缺 `DASHSCOPE_API_KEY` / 项目不存在 / 非法 mode → 退出 2。
+
+### 达标线（建议值，实测后回填）
+
+recall ≥ 0.80、precision ≥ 0.70；若 `agentic` 全面不低于 `ranked` 则切换默认值
+（切换须改 D28 记录，不在骨架阶段执行）。

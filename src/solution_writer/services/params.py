@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from pathlib import Path
 
 from solution_writer.app_context import AppContext
 from solution_writer.db import utc_now
@@ -18,7 +19,8 @@ from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
 from solution_writer.services.ingest import get_project_lock
-from solution_writer.services.retrieval_tools import wrap_search_ranked
+from solution_writer.services.retrieval_tools import wrap_locate_chunk, wrap_search_ranked
+from solution_writer.toolkit_assembly import build_project_toolkit
 
 __all__ = ["filter_suppressed", "link_stale_chapters", "merge_candidates",
            "normalize_name", "run_params_extract", "stale_hit",
@@ -238,26 +240,46 @@ async def run_params_extract(ctx: AppContext, project_id: str, run_id: str) -> N
 
     async with get_project_lock(ctx, project_id):
         try:
-            ranked = wrap_search_ranked(ctx, project_id, whitelist=whitelist)
-            tool = FunctionTool(
-                func=lambda query, category=None, top_k=5: ranked(query, category, top_k),
-                name="search_ranked",
-                description="关键词 ranked 检索，返回带 citation 的片段",
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "category": {"type": "string"},
-                        "top_k": {"type": "integer"},
-                    },
-                    "required": ["query"],
-                },
-                # D26 单用户本地 + 服务端编排内部工具循环：无用户交互层，显式放行
-                # （默认 ASK 会让 Agent.reply 挂起等待确认）
-                permission=PermissionDecision(behavior=PermissionBehavior.ALLOW,
-                                              message=""))
+            # §9.1/D28 双通道装配（切片 8 裁决 1：消费 param_retrieval 配置）
+            mode = settings.param_retrieval
+            if mode not in ("ranked", "agentic", "both"):
+                _fail("internal_error", f"未知 param_retrieval 配置: {mode}",
+                      retryable=False)
+                return
+            # D26 单用户本地 + 服务端编排内部工具循环：无用户交互层，显式放行
+            # （默认 ASK 会让 Agent.reply 挂起等待确认）
+            allow = PermissionDecision(behavior=PermissionBehavior.ALLOW, message="")
             tk = Toolkit()
-            await tk.add_tool(tool)
+            if mode in ("agentic", "both"):
+                files_dir = Path(settings.data_dir) / "projects" / project_id / "files"
+                await asyncio.to_thread(files_dir.mkdir, parents=True, exist_ok=True)
+                tk = await build_project_toolkit(files_dir)
+                locate = wrap_locate_chunk(ctx, project_id, whitelist=whitelist)
+                await tk.add_tool(FunctionTool(
+                    func=lambda file, line: locate(file, line),
+                    name="locate_chunk",
+                    description="把资料行号定位为 citation（file 相对项目 files/ 目录，line 1 起）",
+                    input_schema={"type": "object",
+                                  "properties": {"file": {"type": "string"},
+                                                 "line": {"type": "integer"}},
+                                  "required": ["file", "line"]},
+                    permission=allow))
+            if mode in ("ranked", "both"):
+                ranked = wrap_search_ranked(ctx, project_id, whitelist=whitelist)
+                await tk.add_tool(FunctionTool(
+                    func=lambda query, category=None, top_k=5: ranked(query, category, top_k),
+                    name="search_ranked",
+                    description="关键词 ranked 检索，返回带 citation 的片段",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "category": {"type": "string"},
+                            "top_k": {"type": "integer"},
+                        },
+                        "required": ["query"],
+                    },
+                    permission=allow))
             model = ctx.model_factory("extract")
             runs.set_model(run_id, getattr(model, "model", ""))   # 审计列（Minor）
             agent = Agent(name="extractor", system_prompt=_EXTRACT_PROMPT,
