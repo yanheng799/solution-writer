@@ -313,10 +313,12 @@ GET /api/projects/{pid}/chapters/{cid}
 
 ```http
 POST /api/projects/{pid}/chapters/{cid}/generate
+{"rewrite_instruction": null}         # 可选；非空即「意见重写」，截断 1000 字，落 run meta_json（§12.1）
 → 202 {"run_id": "…", "kind": "chapter", "chapter_id": "…", "status": "running"}
 ```
 
 - 门禁：`projects.stage='writing'`；章节 `status ∈ {pending, failed, awaiting_confirm, stale}`；`confirmed` → 409 `chapter_confirmed`；前序章未全部 `confirmed` → 409 `chapter_out_of_order`（D3 串行逐章）。
+- `rewrite_instruction`（2027-01-01 补充裁决）：注入写作提示词作为用户重写意见；本章确认后按 §12.1「意见重写」分流提炼（`source=rewrite`）。
 - 重新生成会删除该章既有 `chapter_reviews`，round 从 0 重新计。
 - 正文流式内容经 SSE `chapter.delta` 推送，最终以 `chapter.awaiting_confirm` / `chapter.failed` 收尾。
 
@@ -891,8 +893,10 @@ POST /chapters/{cid}/generate
    选择并说明依据。
 3. 与前文的衔接依赖前序章节摘要，不要重复前章内容，也不要复述其结尾段落。
 4. 表格用 Markdown 表格，参数须带单位；结构完整（概述—详述—结论/注意点）。
-5. 篇幅目标 {target_chars} 字左右（配置 SOLUTION_WRITER_CHAPTER_TARGET_CHARS，默认 3000；审查修订 I7），保持信息密度，不堆砌形容词。
+5. 篇幅目标 {target_chars} 字左右，保持信息密度，不堆砌形容词。
 ```
+
+- `target_chars` 取值（2027-01-01 裁决，覆盖审查修订 I7 的固定默认 3000）：显式配置 `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` 优先；未配置时取模板（`category='template'` 文件解析 md）按 level-1 标题切分的各章字数（去空白）**中位数**，clamp 到 [500, 4000]；无模板或模板无法切章时回退 2000。全篇统一目标，不按章差异化。
 
 ### 13.4 评审（system）
 
@@ -975,7 +979,7 @@ POST /chapters/{cid}/generate
 | `SOLUTION_WRITER_SUMMARY_MAX_TOKENS` | 否 | `512` | 摘要 / 压缩输出上限 |
 | `SOLUTION_WRITER_TEMPERATURE_WRITING` | 否 | `0.6` | 写作温度 |
 | `SOLUTION_WRITER_TEMPERATURE_OUTLINE` | 否 | `0.4` | 大纲生成温度（审查修订 Minor-4） |
-| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | `3000` | 章节篇幅目标字数（提示词 target_chars，审查修订 I7） |
+| `SOLUTION_WRITER_CHAPTER_TARGET_CHARS` | 否 | 空（自动） | 章节篇幅目标字数；空 = 模板各章字数中位数（clamp 500–4000），无模板回退 2000（§13.3，2027-01-01 裁决） |
 | `SOLUTION_WRITER_TEMPERATURE_REVIEW` | 否 | `0.2` | 评审 / 摘要 / 经验 / 抽取温度 |
 
 沿用 M1：`SOLUTION_WRITER_DATA_DIR`、`MINERU_API_TOKEN` 等不变。
@@ -1017,14 +1021,14 @@ POST /chapters/{cid}/generate
 5. 逐章写作流水线（组装 → 写作 → 评审/重写/续写 → 摘要）+ SSE 流式事件；
 6. 经验提炼 / 去重 / 召回 / global 限流 + 模板锚点；
 7. 参数变更 `stale` 联动 + `recheck`/`recheck-all` + `document` 汇总；
-8. `scripts/eval_params.py` + `ranked`/`agentic` A/B 跑通并回填 §9.6 数据。
+8. `scripts/eval_params.py` 可运行骨架（2027-01-01 裁决：真实 A/B 跑数与达标线回填暂缓，标注就绪后另行执行）。
 
 ## 19. 开放问题
 
 | # | 问题 | 当前处理 | 待定时间 |
 |---|------|----------|----------|
 | 1 | 大纲生成温度（未在裁决中单列） | 暂定 0.4，可按实测调整 | 动工前可覆盖 |
-| 2 | 章节目标字数与 `max_tokens` 的匹配（4096 ≈ 2500–3500 中文字，可能频繁触发续写） | 默认 4096 + 续写 ≤2 次；实测后续写频率高则调大 | 切片 4 实测后 |
+| 2 | 章节目标字数与 `max_tokens` 的匹配（4096 ≈ 2500–3500 中文字，可能频繁触发续写） | 目标字数取模板各章中位数（§13.3，2027-01-01 裁决）；默认 4096 + 续写 ≤2 次；实测后续写频率高则调大 | 切片 5 实测后 |
 | 3 | 已确认章节被编辑后，后续章节摘要未自动失效 | 仅当该章为参数变更命中时才标 `stale`；正文级联影响暂不追踪 | M3 交互完善时评估 |
 | 4 | 同项目并发上传解析与写作的 UX（解析排队、写作拒绝） | 文档化差异（§5.5），前端提示待 M3 | M3 |
 | 5 | 全局经验条目的人工清理（错误经验长期驻留） | M2 只靠 `adopt_count` 与召回排序淘汰 | M3 |
