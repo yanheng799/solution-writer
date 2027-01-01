@@ -53,6 +53,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
     app.include_router(
         files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
     )
+    from solution_writer.api import outline as outline_api
     from solution_writer.api import params as params_api
     from solution_writer.api import search as search_api
     from solution_writer.api import sse as sse_api
@@ -65,6 +66,9 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
     )
     app.include_router(
         params_api.router, prefix="/api/projects/{project_id}/params", tags=["params"]
+    )
+    app.include_router(
+        outline_api.router, prefix="/api/projects/{project_id}/outline", tags=["outline"]
     )
 
     @app.get("/health")

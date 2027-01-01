@@ -98,6 +98,12 @@ class ChaptersRepo:
     def delete(self, chapter_id: str) -> None:
         self._db.conn().execute("DELETE FROM chapters WHERE id = ?", (chapter_id,))
 
+    def shift_order_indexes(self, project_id: str, delta: int) -> None:
+        """全部章 order_index 偏移（§10.3 步骤 3：先 -1000 再赋新值规避 UNIQUE）。"""
+        self._db.conn().execute(
+            "UPDATE chapters SET order_index = order_index + ? WHERE project_id = ?",
+            (delta, project_id))
+
     # ---- chapter_reviews（A8/T-11）----
 
     def add_review(self, chapter_id: str, round: int, issues_json: str,
