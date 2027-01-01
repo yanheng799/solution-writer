@@ -25,12 +25,13 @@ def _isolated_mineru_env(monkeypatch):
 
 @pytest.fixture()
 def make_app(tmp_path):
-    def _make(*, provider_factory=None, **overrides) -> object:
+    def _make(*, provider_factory=None, model_factory=None, **overrides) -> object:
         # 显式空密钥兜底：构造参数优先级高于 os.environ，挡住开发者环境变量泄入测试
         settings_kwargs = {"mineru_api_token": "", "dashscope_api_key": ""}
         settings_kwargs.update(overrides)
         settings = Settings(data_dir=tmp_path / "data", _env_file=None, **settings_kwargs)
-        return create_app(settings, parser_provider_factory=provider_factory)
+        return create_app(settings, parser_provider_factory=provider_factory,
+                          model_factory=model_factory)
 
     return _make
 

@@ -81,3 +81,11 @@ class ParamsRepo:
             "DELETE FROM param_items WHERE project_id = ? AND status = 'candidate'",
             (project_id,))
         return cur.rowcount
+
+    def accept_all_candidates(self, project_id: str) -> int:
+        """一键全采纳：candidate → confirmed（§9.4）。"""
+        cur = self._db.conn().execute(
+            "UPDATE param_items SET status = 'confirmed', updated_at = ?"
+            " WHERE project_id = ? AND status = 'candidate'",
+            (utc_now(), project_id))
+        return cur.rowcount

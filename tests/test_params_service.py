@@ -1,6 +1,9 @@
 """参数服务纯函数测试（docs/m2-design.md §9.2/§9.3——归一/合并/截断/抑制）。"""
 from solution_writer.services.params import (
-    filter_suppressed, merge_candidates, normalize_name, truncate_candidates,
+    filter_suppressed,
+    merge_candidates,
+    normalize_name,
+    truncate_candidates,
 )
 
 
