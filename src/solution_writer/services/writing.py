@@ -1,7 +1,8 @@
 """逐章写作流水线（docs/m2-design.md §11.1/§11.5/§11.6/§13.3/§13.4）。
 
 前半为纯函数（提示词装配/评审 JSON 解析/续写标题剥离/API 序列化），可独立
-单测；受理事务与流水线编排在后半。经验召回属切片 6——本切片经验块恒为空。
+单测；受理事务与流水线编排在后半。经验注入：写作 preference+structure（经
+assemble）、评审 review（切片 6，§12.4）。
 """
 
 import asyncio
@@ -15,9 +16,14 @@ from pathlib import Path
 from solution_writer.app_context import AppContext
 from solution_writer.events import publish
 from solution_writer.repositories.chapters import ChaptersRepo
+from solution_writer.repositories.experiences import ExperiencesRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
-from solution_writer.services.context import assemble_writing_context
+from solution_writer.services.context import (
+    assemble_writing_context,
+    format_experience_block,
+)
+from solution_writer.services.experiences import query_words
 from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.summary import regenerate_summary
 from solution_writer.toolkit_assembly import build_project_toolkit
@@ -326,6 +332,10 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
             files_dir = (Path(settings.data_dir) / "projects" / project_id / "files")
             await asyncio.to_thread(files_dir.mkdir, parents=True, exist_ok=True)
             blocks = await assemble_writing_context(ctx, project_id, chapter)
+            review_items = await asyncio.to_thread(
+                ExperiencesRepo(ctx.db).recall, project_id, ["review"],
+                query_words(chapter["title"], blocks["outline_note"]))
+            review_experience = format_experience_block(review_items)
             total = (await asyncio.to_thread(chapters.counts, project_id))["chapters_total"]
             prompt = build_writing_prompt(
                 project_name=project["name"] if project else "",
@@ -371,7 +381,8 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                     name="user", role="user",
                     content=[{"type": "text", "text": build_review_input(
                         chapter["title"], blocks["outline_note"], content,
-                        blocks["params_block"], "", blocks["summaries"])}]))
+                        blocks["params_block"], review_experience,
+                        blocks["summaries"])}]))
                 ok, issues = parse_review_issues(reply.get_text_content() or "")
                 review = await asyncio.to_thread(
                     chapters.add_review, chapter_id, round_no,

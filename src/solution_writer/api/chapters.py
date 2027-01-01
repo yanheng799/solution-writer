@@ -22,6 +22,10 @@ from solution_writer.events import publish
 from solution_writer.repositories.chapters import ChaptersRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
+from solution_writer.services.experiences import (
+    run_experience_distill,
+    trigger_chapter_distill,
+)
 from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.summary import regenerate_summary
 from solution_writer.services.writing import (
@@ -129,7 +133,7 @@ async def confirm_chapter(
     body: ConfirmChapter | None = None,
 ) -> dict:
     """§11.7：采纳当前稿或编辑后确认；编辑 → 重算摘要（失败不阻断）；
-    全部 confirmed → completed。经验提炼切片 6 接入（experience_run_id 恒空）。
+    全部 confirmed → completed；按动作分流触发经验提炼（§12.1，轻任务）。
     """
     _require_project(db, project_id)
     ensure_stage(ctx, project_id, {"writing", "completed"})
@@ -181,11 +185,18 @@ async def confirm_chapter(
         return False
 
     completed = await asyncio.to_thread(_stage_after)
+    experience_run = await asyncio.to_thread(
+        trigger_chapter_distill, ctx, project_id, row,
+        (chapter["content_md"] or "") if edited else None)
     publish(ctx, project_id, "chapter.confirmed",
             {"chapter_id": chapter_id, "edited": edited,
              "summary_regenerated": summary_regenerated})
     if completed:
         publish(ctx, project_id, "project.stage", {"stage": "completed"})
-    return {"chapter": chapter_list_item(row),
-            "summary_regenerated": summary_regenerated,
-            "experience_run_id": None}
+    payload = {"chapter": chapter_list_item(row),
+               "summary_regenerated": summary_regenerated,
+               "experience_run_id": experience_run["id"] if experience_run else None}
+    if experience_run:
+        return JSONResponse(content=payload, background=BackgroundTask(
+            run_experience_distill, ctx, project_id, experience_run["id"]))
+    return payload

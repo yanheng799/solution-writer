@@ -36,7 +36,8 @@ class RunsRepo:
         try:
             n = conn.execute(
                 "SELECT COUNT(*) FROM writing_runs WHERE project_id = ?"
-                " AND status = 'running'", (project_id,)).fetchone()[0]
+                " AND status = 'running' AND kind != 'experience'",
+                (project_id,)).fetchone()[0]
             if n:
                 conn.execute("ROLLBACK")
                 return None
@@ -79,10 +80,21 @@ class RunsRepo:
         return dict(row) if row else None
 
     def find_running(self, project_id: str) -> list[dict]:
+        """在途门禁视角：经验提炼为轻任务不计入（切片 6 裁决 1，§11.7 异步不阻断）。"""
         rows = self._db.conn().execute(
-            "SELECT * FROM writing_runs WHERE project_id = ? AND status = 'running'",
-            (project_id,)).fetchall()
+            "SELECT * FROM writing_runs WHERE project_id = ? AND status = 'running'"
+            " AND kind != 'experience'", (project_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    def latest_succeeded_for_chapter(self, project_id: str,
+                                     chapter_id: str) -> dict | None:
+        """本章最近一次成功 chapter run（§12.1 rewrite 分流读 meta）。"""
+        row = self._db.conn().execute(
+            "SELECT * FROM writing_runs WHERE project_id = ? AND chapter_id = ?"
+            " AND kind = 'chapter' AND status = 'succeeded'"
+            " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            (project_id, chapter_id)).fetchone()
+        return dict(row) if row else None
 
     def mark_finished(self, run_id: str, status: str, error_code: str | None = None,
                       error_message: str | None = None,

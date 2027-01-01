@@ -2,7 +2,7 @@
 
 纯函数（目录/参数筛选/经验块/模板字数）可独立单测；assemble_writing_context
 是切片 5 流水线的装配入口。token 估算用字符数近似（中文 1 字 ≈ 1 token）。
-经验召回在切片 6 交付——本模块只格式化调用方传入的条目。
+经验召回（切片 6）：experiences=None 时按 §12.4 召回 preference+structure。
 """
 
 import re
@@ -199,11 +199,13 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
     """切片 5 流水线装配入口：五块文本 + 截断后的本章要点 + target_chars。
 
     `outline_note` 为按 §11.2 截断至 300 字的本章要点（写作提示词与评审输入
-    都应使用它，而非章节的原始 note）。经验召回切片 6 接入；当前调用方传
-    条目列表（默认空）。
+    都应使用它，而非章节的原始 note）。experiences=None → 召回 preference+
+    structure（§12.4，切片 6）；显式传列表则覆盖（测试/特殊场景）。
     """
     import asyncio
 
+    from solution_writer.repositories.experiences import ExperiencesRepo
+    from solution_writer.services.experiences import query_words
     from solution_writer.services.summary import build_summaries_block
 
     chapters = await asyncio.to_thread(ChaptersRepo(ctx.db).list_toc, project_id)
@@ -215,6 +217,10 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
         ctx, project_id, chapter["order_index"] - 1)
     target = await asyncio.to_thread(resolve_target_chars, ctx, project_id, chapter)
     note = chapter.get("outline_note", "")[:_CHAPTER_NOTE_LIMIT]
+    if experiences is None:
+        experiences = await asyncio.to_thread(
+            ExperiencesRepo(ctx.db).recall, project_id, ["preference", "structure"],
+            query_words(chapter["title"], chapter.get("outline_note", "")))
     return {
         "outline_toc": build_outline_toc(chapters),
         "outline_note": note,

@@ -154,7 +154,8 @@ def test_confirm_adopt_current_and_stage_completed(make_app):
 
 
 def test_confirm_edited_regenerates_summary_and_clears_stale(make_app):
-    fake = FakeModel(script=[_resp("结论：新摘要。")])
+    fake = FakeModel(script=[_resp("结论：新摘要。"),
+                             _resp('{"experiences":[]}')])   # 切片 6：编辑确认附带提炼
     app, ctx, pid, ids = _setup(make_app, fake)
     ChaptersRepo(ctx.db).update(
         ids[0], content_md="旧正文", summary="旧摘要", summary_source_hash="old",
@@ -168,7 +169,8 @@ def test_confirm_edited_regenerates_summary_and_clears_stale(make_app):
     assert body["chapter"]["summary"] == "结论：新摘要。"
     assert body["chapter"]["summary_stale"] is False
     assert body["chapter"]["stale_reasons"] == []
-    assert len(fake.calls) == 1                              # 摘要重算
+    assert body["experience_run_id"] is not None
+    assert len(fake.calls) == 2                              # 摘要重算 + 经验提炼
 
 
 def test_confirm_reconfirm_confirmed_chapter(make_app):

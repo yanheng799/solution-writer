@@ -54,6 +54,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
         files_api.router, prefix="/api/projects/{project_id}/files", tags=["files"]
     )
     from solution_writer.api import chapters as chapters_api
+    from solution_writer.api import experiences as experiences_api
     from solution_writer.api import outline as outline_api
     from solution_writer.api import params as params_api
     from solution_writer.api import search as search_api
@@ -75,6 +76,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
         chapters_api.router, prefix="/api/projects/{project_id}/chapters",
         tags=["chapters"]
     )
+    app.include_router(experiences_api.router, prefix="/api", tags=["experiences"])
 
     @app.get("/health")
     def health() -> dict:
