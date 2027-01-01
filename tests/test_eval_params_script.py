@@ -136,3 +136,50 @@ def test_score_conflict_groups_kept_multi(mod):
         {"name": "工期", "expected_values": ["120", "90"], "kept_multi": True}]
     one = mod.score([_item("工期", "90")], expected)
     assert one["conflicts"][0]["kept_multi"] is False
+
+
+# ── 审查修复：空标注、在途拦截、失败路径清理（裁决 3）────
+
+
+def test_is_todo_treats_empty_items_as_not_ready(mod):
+    """空 items 同样是标注未就绪：否则会用空标注真实调模型、指标恒 0。"""
+    assert mod._is_todo({"project_id": "p", "items": []}) is True
+    assert mod._is_todo({"project_id": "p", "items": [
+        {"name": "工期", "value": "90"}]}) is False
+
+
+def _prepared_db(tmp_path):
+    from solution_writer.db import init_db
+    from solution_writer.repositories.projects import ProjectRepo
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "solution_writer.db"
+    db = init_db(db_path)
+    return db, data_dir, db_path, ProjectRepo(db).create("P")["id"]
+
+
+def test_run_mode_busy_returns_error_not_typeerror(tmp_path, mod):
+    """副本残留 running 行时给出可读错误，而不是 run["id"] 抛 TypeError。"""
+    from solution_writer.repositories.runs import RunsRepo
+    db, data_dir, db_path, pid = _prepared_db(tmp_path)
+    RunsRepo(db).try_create(pid, "params_extract")      # 保持 running 状态
+    r = mod._run_mode(db_path, data_dir, pid, "ranked", [])
+    assert r["mode"] == "ranked" and r["error"] == "project_busy"
+
+
+def test_run_mode_exception_closes_db_and_cleans_tmp(tmp_path, mod, monkeypatch):
+    """异常路径也关闭副本连接，否则 Windows 上临时目录删不掉（静默残留）。"""
+    _db, data_dir, db_path, pid = _prepared_db(tmp_path)
+    eval_tmp = tmp_path / "eval_tmp"
+
+    def fake_mkdtemp(prefix=""):
+        eval_tmp.mkdir(parents=True, exist_ok=True)
+        return str(eval_tmp)
+
+    async def boom(ctx, project_id, run_id):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mod.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(mod, "run_params_extract", boom)
+    with pytest.raises(RuntimeError):
+        mod._run_mode(db_path, data_dir, pid, "ranked", [])
+    assert not eval_tmp.exists()

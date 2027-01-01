@@ -63,14 +63,24 @@ def score(extracted: list[dict], expected: list[dict]) -> dict:
 def _is_todo(annotations: dict) -> bool:
     if str(annotations.get("project_id", "")).startswith("TODO:"):
         return True
+    items = annotations.get("items") or []
+    if not items:                       # 空标注同样视为未就绪：否则会空跑模型
+        return True
     return any(str(i.get(k, "")).startswith("TODO:")
-               for i in annotations.get("items", []) for k in ("name", "value"))
+               for i in items for k in ("name", "value"))
+
+
+#: 模式级失败的补充说明（error 为 run 的 error_code 或脚本自判码）
+_MODE_ERROR_HINTS = {
+    "project_busy": "（该项目有在途抽取任务：等其结束，或服务启动恢复后重跑）",
+}
 
 
 def _run_mode(db_path: Path, data_dir: Path, pid: str, mode: str,
               expected: list[dict]) -> dict:
     """单模式：backup 副本 → 清场 → 抽取 → score（裁决 3，临时目录用后即清）。"""
     tmp = Path(tempfile.mkdtemp(prefix="eval_params_"))
+    db = None
     try:
         copy_path = tmp / "solution_writer.db"
         src = sqlite3.connect(db_path)
@@ -85,6 +95,9 @@ def _run_mode(db_path: Path, data_dir: Path, pid: str, mode: str,
                          parser_provider_factory=lambda: None,
                          model_factory=lambda purpose: build_model(settings, purpose))
         run = RunsRepo(db).try_create(pid, "params_extract")
+        if run is None:     # 副本残留 running 行（副本不跑 lifespan 启动恢复）
+            return {"mode": mode, "error": "project_busy",
+                    "elapsed_s": 0.0, "model": None}
         t0 = time.monotonic()
         asyncio.run(run_params_extract(ctx, pid, run["id"]))
         elapsed = round(time.monotonic() - t0, 2)
@@ -97,9 +110,10 @@ def _run_mode(db_path: Path, data_dir: Path, pid: str, mode: str,
         result = score(extracted, expected)
         result.update({"mode": mode, "elapsed_s": elapsed, "model": model,
                        "extracted_count": len(extracted)})
-        db.conn().close()          # Windows：关闭主线程连接后方可删临时库
         return result
     finally:
+        if db is not None:
+            db.conn().close()      # Windows：关闭主线程连接后方可删临时库
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -142,7 +156,9 @@ def main() -> int:
     print(f"项目 {args.project}｜标注 {len(expected)} 条｜模式 {modes}\n")
     for r in results:
         if "error" in r:
-            print(f"[{r['mode']}] 抽取失败: {r['error']}（{r['elapsed_s']}s）")
+            hint = _MODE_ERROR_HINTS.get(r["error"], "")
+            print(f"[{r['mode']}] 抽取失败: {r['error']}{hint}"
+                  f"（{r['elapsed_s']}s）")
             continue
         pr = "PASS" if r["precision"] >= THRESHOLDS["precision"] else "FAIL"
         rc = "PASS" if r["recall"] >= THRESHOLDS["recall"] else "FAIL"

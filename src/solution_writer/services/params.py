@@ -22,9 +22,9 @@ from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.retrieval_tools import wrap_locate_chunk, wrap_search_ranked
 from solution_writer.toolkit_assembly import build_project_toolkit
 
-__all__ = ["filter_suppressed", "link_stale_chapters", "merge_candidates",
-           "normalize_name", "run_params_extract", "stale_hit",
-           "store_extracted_candidates", "truncate_candidates"]
+__all__ = ["build_extract_prompt", "filter_suppressed", "link_stale_chapters",
+           "merge_candidates", "normalize_name", "run_params_extract",
+           "stale_hit", "store_extracted_candidates", "truncate_candidates"]
 
 
 def stale_hit(content_md: str, name: str, old_value: str) -> bool:
@@ -95,13 +95,11 @@ def store_extracted_candidates(db, project_id: str, rows: list[dict]) -> int:
 _CITATION_CAP = 5
 _TRUNCATE_LIMIT_DEFAULT = 60
 
-_EXTRACT_PROMPT = """你是技术方案参数提取助手。目标：在项目资料中找到所有可作为方案核心数据的参数
+_EXTRACT_PROMPT_HEAD = """你是技术方案参数提取助手。目标：在项目资料中找到所有可作为方案核心数据的参数
 （设备型号/数量/规格、用户规模、带宽、工期、预算、面积、温度等级等）。
 
 可用工具：
-- search_ranked(query, category, top_k)：关键词 ranked 检索，返回带 citation 的片段；
-- locate_chunk(file, line)：把行号定位为 citation（agentic 模式）；
-- Grep/Read/Glob：直接检索解析后的 markdown（Grep/Glob 用相对路径，Read 用绝对路径）。
+{tools}
 
 规则：
 1. 只提取资料中明确出现的事实；不推断、不换算、不补全。
@@ -116,6 +114,26 @@ _EXTRACT_PROMPT = """你是技术方案参数提取助手。目标：在项目�
 输出：严格 JSON，不要额外文字：
 {"params":[{"kind":"item|table","name":"…","value":"…","unit":"…","citations":["…"]}]}
 """
+
+#: 按 param_retrieval 列出的工具说明（与 run_params_extract 的装配同源）
+_TOOL_DOCS = {
+    "ranked": ("- search_ranked(query, category, top_k)：关键词 ranked 检索，"
+               "返回带 citation 的片段；"),
+    "agentic": ("- locate_chunk(file, line)：把行号定位为 citation；\n"
+                "- Grep/Read/Glob：直接检索解析后的 markdown"
+                "（Grep/Glob 用相对路径，Read 用绝对路径）。"),
+}
+
+
+def build_extract_prompt(mode: str) -> str:
+    """按抽取通道生成提示词（切片 8 裁决 1 补位：提示词与装配同源）。
+
+    只列本次真正装配的工具，避免模型调用未注册工具导致该通道指标虚低、
+    A/B 对照失真。
+    """
+    lines = [_TOOL_DOCS[m] for m in ("ranked", "agentic")
+             if mode in (m, "both")]
+    return _EXTRACT_PROMPT_HEAD.replace("{tools}", "\n".join(lines))
 
 
 def normalize_name(name: str) -> str:
@@ -282,7 +300,8 @@ async def run_params_extract(ctx: AppContext, project_id: str, run_id: str) -> N
                     permission=allow))
             model = ctx.model_factory("extract")
             runs.set_model(run_id, getattr(model, "model", ""))   # 审计列（Minor）
-            agent = Agent(name="extractor", system_prompt=_EXTRACT_PROMPT,
+            agent = Agent(name="extractor",
+                          system_prompt=build_extract_prompt(mode),
                           model=model, toolkit=tk)
             reply = await agent.reply(Msg(
                 name="user", role="user",

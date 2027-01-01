@@ -131,3 +131,15 @@ def test_unknown_mode_fails_internal_error(make_app):
     assert run["error_code"] == "internal_error"
     assert ProjectRepo(ctx.db).get_stage(pid) == "materials"   # 失败不迁移
     assert len(fake.calls) == 0                                # 未调模型
+
+
+def test_prompt_lists_only_assembled_tools():
+    """审查修复：提示词与装配同源，避免模型调用未注册工具污染 A/B 对照。"""
+    from solution_writer.services.params import build_extract_prompt
+    ranked = build_extract_prompt("ranked")
+    assert "search_ranked" in ranked and "locate_chunk" not in ranked
+    agentic = build_extract_prompt("agentic")
+    assert "locate_chunk" in agentic and "search_ranked" not in agentic
+    both = build_extract_prompt("both")
+    assert "search_ranked" in both and "locate_chunk" in both
+    assert '{"params"' in ranked                       # JSON 输出样例未被格式化破坏
