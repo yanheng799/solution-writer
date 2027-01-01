@@ -172,9 +172,12 @@ _MAX_PARAMS_IN_CONTEXT = 60
 def build_outline_context(ctx: AppContext, project_id: str) -> str:
     """§10.2 生成上下文：项目名 + 模板骨架 + 已确认参数摘要 + 经验块。
 
-    经验块切片 3 为空占位（切片 6 接线 §12.4 structure 召回）。
+    结构经验召回不带查询词（结构规律跨章通用，按 adopt_count 排序，切片 6）。
     """
     from pathlib import Path
+
+    from solution_writer.repositories.experiences import ExperiencesRepo
+    from solution_writer.services.context import format_experience_block
 
     project = ProjectRepo(ctx.db).get(project_id)
     project_name = project["name"] if project else ""
@@ -198,9 +201,11 @@ def build_outline_context(ctx: AppContext, project_id: str) -> str:
             break
     params_block = "\n".join(lines) or "（无）"
 
+    experience_block = format_experience_block(
+        ExperiencesRepo(ctx.db).recall(project_id, ["structure"], [])) or "（暂无）"
     return _OUTLINE_PROMPT.format(
         project_name=project_name, template_outline=template_outline,
-        params_block=params_block, experience_block="（暂无）")
+        params_block=params_block, experience_block=experience_block)
 
 
 async def run_outline_generate(ctx: AppContext, project_id: str,

@@ -20,6 +20,10 @@ from solution_writer.events import publish
 from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.projects import ProjectRepo
 from solution_writer.repositories.runs import RunsRepo
+from solution_writer.services.experiences import (
+    run_experience_distill,
+    trigger_template_anchors,
+)
 from solution_writer.services.ingest import get_project_lock
 from solution_writer.services.outline import (
     OutlineConflictError,
@@ -134,9 +138,13 @@ async def confirm(project_id: str,
         return None
 
     new_stage = await asyncio.to_thread(_stage_after)
+    anchor_run = await asyncio.to_thread(trigger_template_anchors, ctx, project_id)
     publish(ctx, project_id, "outline.confirmed",
             {"version": result["version"], "created": result["created"],
              "kept": result["kept"], "deleted": result["deleted"]})
     if new_stage:
         publish(ctx, project_id, "project.stage", {"stage": new_stage})
+    if anchor_run:
+        return JSONResponse(content=result, background=BackgroundTask(
+            run_experience_distill, ctx, project_id, anchor_run["id"]))
     return result
