@@ -1,5 +1,4 @@
 """params API 端点级测试（docs/m2-design.md §6.3/§9.4）。"""
-import pytest
 
 from solution_writer.repositories.params import ParamsRepo
 from solution_writer.repositories.projects import ProjectRepo
