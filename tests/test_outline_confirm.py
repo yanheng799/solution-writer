@@ -137,7 +137,7 @@ def test_reconfirm_reorder_confirmed_409(env):
 
 def test_writing_stage_insert_before_existing_409(env):
     # 裁决 1b：writing 阶段新章只允许末尾追加
-    app, client, pid = env
+    _app, client, pid = env
     _confirm(client, pid)
     inserted = "# 0 前插新章\n新要点。\n\n" + MD3
     client.put(f"/api/projects/{pid}/outline", json={"content_md": inserted})
@@ -180,7 +180,7 @@ def test_reorder_pending_chapters_ok(env):
 
 
 def test_delete_pending_chapter_silent(env):
-    app, client, pid = env
+    _app, client, pid = env
     _confirm(client, pid)
     reduced = "# 1 概述\n要点一。\n\n# 3 计划\n要点三。\n"     # 删 pending 的 2 章
     client.put(f"/api/projects/{pid}/outline", json={"content_md": reduced})
