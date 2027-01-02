@@ -99,15 +99,21 @@ def names_of(tree: ast.AST) -> list[str]:
     return sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
 
 
+def _finite(value: float) -> float:
+    if not math.isfinite(value):
+        raise ExprError("结果非有限数（溢出或未定义）")
+    return value
+
+
 def evaluate(node: ast.AST, params: dict[str, float]) -> float:
     if isinstance(node, ast.Expression):
         return evaluate(node.body, params)
     if isinstance(node, ast.Constant):
-        return float(node.value)
+        return _finite(float(node.value))
     if isinstance(node, ast.Name):
         if node.id not in params:
             raise ExprError(f"缺少参数：{node.id}")
-        return float(params[node.id])
+        return _finite(float(params[node.id]))
     if isinstance(node, ast.UnaryOp):
         val = evaluate(node.operand, params)
         if isinstance(node.op, ast.USub):
@@ -118,23 +124,34 @@ def evaluate(node: ast.AST, params: dict[str, float]) -> float:
     if isinstance(node, ast.BinOp):
         left, right = evaluate(node.left, params), evaluate(node.right, params)
         if isinstance(node.op, ast.Add):
-            return left + right
+            return _finite(left + right)
         if isinstance(node.op, ast.Sub):
-            return left - right
+            return _finite(left - right)
         if isinstance(node.op, ast.Mult):
-            return left * right
+            return _finite(left * right)
         if isinstance(node.op, ast.Div):
             if right == 0:
                 raise ExprError("除数为零")
-            return left / right
+            return _finite(left / right)
         if isinstance(node.op, ast.Pow):
             if abs(right) > 8:
                 raise ExprError("指数过大")
-            return left**right
+            if left == 0 and right < 0:
+                raise ExprError("零的负次幂无定义")
+            if left < 0 and not float(right).is_integer():
+                raise ExprError("负底数的非整数次幂超出实数域")
+            try:
+                return _finite(left ** right)
+            except OverflowError as exc:
+                raise ExprError("数值溢出") from exc
         raise ExprError("非法二元运算")
     if isinstance(node, ast.Call):
         args = [evaluate(a, params) for a in node.args]
-        return FUNCS[node.func.id](*args)  # type: ignore[index]
+        try:
+            result = FUNCS[node.func.id](*args)  # type: ignore[index]
+        except (ValueError, OverflowError) as exc:
+            raise ExprError(f"函数求值失败：{exc}") from exc
+        return _finite(float(result))
     raise ExprError(f"无法求值：{type(node).__name__}")
 
 
@@ -147,7 +164,8 @@ def substituted_text(node: ast.AST, params: dict[str, float]) -> str:
     if isinstance(node, ast.Constant):
         return f"{node.value:g}"
     if isinstance(node, ast.UnaryOp):
-        return f"-{substituted_text(node.operand, params)}"
+        sign = "-" if isinstance(node.op, ast.USub) else "+"
+        return f"{sign}{substituted_text(node.operand, params)}"
     if isinstance(node, ast.Call):
         inner = ", ".join(substituted_text(a, params) for a in node.args)
         if node.func.id in _TRIG:  # type: ignore[union-attr]
@@ -185,7 +203,8 @@ def _latex(node: ast.AST, params: dict[str, float] | None) -> str:
     if isinstance(node, ast.Constant):
         return f"{node.value:g}"
     if isinstance(node, ast.UnaryOp):
-        return f"-{_wrap(_latex(node.operand, params), 2, node.operand)}"
+        sign = "-" if isinstance(node.op, ast.USub) else "+"
+        return f"{sign}{_wrap(_latex(node.operand, params), 2, node.operand)}"
     if isinstance(node, ast.Call):
         fn = _LATEX_FUNC.get(node.func.id, node.func.id)  # type: ignore[union-attr]
         inner = ", ".join(_latex(a, params) for a in node.args)

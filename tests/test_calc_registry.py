@@ -61,3 +61,28 @@ def test_anchor_capacity_reports_scheme_gap():
                                           "alpha": 45, "K": 2.5}).value
     assert volume == pytest.approx(11.69, abs=0.01)
     assert capacity == pytest.approx(64.82, abs=0.05)
+
+
+# —— 校准与判定耦合回归（M4-1 P0）——
+
+def test_guy_wire_temp_defaults_reproduce_documented_K():
+    """原文 K=4.65（18.27kN）；默认输入必须复现，Tb=102 会得 5.58（矛盾）。"""
+    algo = REGISTRY["guy_wire_temp"]
+    params = {spec.name: spec.default for spec in algo.params}
+    outcome = engine.run_expr(algo.expr, params, algo.unit, list(algo.checks))
+    assert outcome.value == pytest.approx(18.27, abs=0.02)
+    assert outcome.checks[0].value == pytest.approx(4.65, abs=0.02)
+    assert outcome.checks[0].passed is True
+
+
+def test_anchor_capacity_check_follows_demand_param():
+    """判定阈值必须耦合 demand 参数本身，不得复制粘贴成第二个 17.66 常量。"""
+    algo = REGISTRY["anchor_capacity"]
+    base = {"rho": 2000, "V": 11.6917, "alpha": 45, "K": 2.5}
+    ok = engine.run_expr(algo.expr, {**base, "demand": 17.66},
+                         algo.unit, list(algo.checks))
+    assert ok.value == pytest.approx(64.82, abs=0.05)
+    assert ok.checks[0].passed is True
+    bad = engine.run_expr(algo.expr, {**base, "demand": 100.0},
+                          algo.unit, list(algo.checks))
+    assert bad.checks[0].passed is False
