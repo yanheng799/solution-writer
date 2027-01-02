@@ -48,7 +48,8 @@ class CalcRepo:
         return self.get_item(item_id)  # type: ignore[return-value]
 
     def update_item(self, item_id: str, **fields: Any) -> dict | None:
-        allowed = {"title", "order_index", "inputs_json", "status", "latest_run_id", "note"}
+        allowed = {"title", "order_index", "inputs_json", "status", "latest_run_id",
+                   "note", "confirmed_by", "confirmed_at"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"不可更新字段: {sorted(unknown)}")
@@ -70,25 +71,21 @@ class CalcRepo:
 
     # ---------------- calc_runs ----------------
 
-    def next_version(self, item_id: str) -> int:
-        row = self._db.conn().execute(
-            "SELECT COALESCE(MAX(version), 0) AS v FROM calc_runs WHERE item_id = ?",
-            (item_id,)).fetchone()
-        return int(row["v"]) + 1
-
     def add_run(self, item_id: str, project_id: str, *, value: float, unit: str,
                 substituted: str, latex: str, latex_symbolic: str,
                 inputs: dict[str, float], checks: list[dict], passed: bool,
                 engine: str = "ast@1") -> dict:
         run_id = new_id()
+        # 版本号单语句原子取 MAX+1，避免读-插竞态
         self._db.conn().execute(
             "INSERT INTO calc_runs (id, item_id, project_id, version, inputs_json, value,"
             " unit, substituted, latex, latex_symbolic, checks_json, passed, engine,"
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (run_id, item_id, project_id, self.next_version(item_id),
+            " created_at) SELECT ?, ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+            " FROM calc_runs WHERE item_id = ?",
+            (run_id, item_id, project_id,
              json.dumps(inputs, ensure_ascii=False), value, unit, substituted, latex,
              latex_symbolic, json.dumps(checks, ensure_ascii=False),
-             1 if passed else 0, engine, utc_now()))
+             1 if passed else 0, engine, utc_now(), item_id))
         row = self._db.conn().execute(
             "SELECT * FROM calc_runs WHERE id = ?", (run_id,)).fetchone()
         return dict(row)

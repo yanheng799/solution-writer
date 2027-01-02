@@ -105,3 +105,41 @@ def test_check_rule_unsupported():
     with pytest.raises(ExprError, match="不支持的判定规则"):
         run_expr("a", {"a": 1}, checks=[{"key": "k", "expr": "value", "rule": "==",
                                         "limit": 1}])
+
+
+# —— 数值逃逸回归（M4-1 P0）——
+
+def test_zero_negative_power_rejected():
+    """0 ** -1 会抛 ZeroDivisionError，必须转成 ExprError 而非 500。"""
+    tree = parse_expr("a ** b")
+    with pytest.raises(ExprError):
+        evaluate(tree, {"a": 0, "b": -1})
+
+
+def test_negative_base_fractional_power_rejected():
+    """(-8) ** 0.5 返回复数，必须拒绝出实数域。"""
+    tree = parse_expr("a ** b")
+    with pytest.raises(ExprError):
+        evaluate(tree, {"a": -8, "b": 0.5})
+
+
+def test_sqrt_negative_rejected():
+    """math.sqrt(-1) 抛 ValueError，必须包成 ExprError。"""
+    with pytest.raises(ExprError):
+        run_expr("sqrt(x)", {"x": -1})
+
+
+def test_overflow_rejected():
+    """超大结果 inf 不得静默产出，须判非有限。"""
+    with pytest.raises(ExprError):
+        run_expr("a * b", {"a": 1e308, "b": 1e308})
+
+
+def test_unary_plus_substituted_and_latex():
+    """UAdd 此前恒渲染为负号（P0）；+x 与 -x 必须区分。"""
+    pos = parse_expr("+x")
+    neg = parse_expr("-x")
+    assert substituted_text(pos, {"x": 3}) == "+3"
+    assert substituted_text(neg, {"x": 3}) == "-3"
+    assert "+" in to_latex(pos, {"x": 3})
+    assert to_latex(neg, {"x": 3}).strip().startswith("-")
