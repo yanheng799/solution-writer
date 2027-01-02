@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from solution_writer.app_context import AppContext
+from solution_writer.db import Database
 from solution_writer.repositories.calc import CalcRepo
 from solution_writer.services.calc import engine
 from solution_writer.services.calc.registry import (
@@ -23,6 +24,7 @@ __all__ = [
     "CalcError",
     "compute_all",
     "compute_item",
+    "downstream_keys",
     "item_view",
     "list_views",
     "resolve_inputs",
@@ -39,21 +41,45 @@ class CalcError(ValueError):
         self.message = message
 
 
+def _dependents_graph() -> dict[str, list[str]]:
+    """算法 key → 直接下游（依赖它的算法）列表。"""
+    graph: dict[str, list[str]] = {}
+    for algo in list_algorithms():
+        for dep in algo.depends_on:
+            graph.setdefault(dep, []).append(algo.key)
+    return graph
+
+
+def downstream_keys(key: str, graph: dict[str, tuple[str, ...] | list[str]]) -> list[str]:
+    """传递闭包：key 变更后所有（直接或间接）依赖它的下游算法 key。"""
+    seen: set[str] = set()
+    queue = list(graph.get(key, ()))
+    while queue:
+        nxt = queue.pop(0)
+        if nxt in seen:
+            continue
+        seen.add(nxt)
+        queue.extend(graph.get(nxt, ()))
+    return list(seen)
+
+
 def seed_items(ctx: AppContext, project_id: str) -> list[dict]:
-    """按注册表创建计算项（幂等：已存在同算法项则跳过）。"""
+    """按注册表创建计算项（幂等）。D41：只 seed ready，draft 不进默认集。"""
     repo = CalcRepo(ctx.db)
     existing = {row["algorithm_key"] for row in repo.list_items(project_id)}
     created: list[dict] = []
-    for index, algo in enumerate(list_algorithms(), start=1):
-        if algo.key in existing:
+    order = 0
+    for algo in list_algorithms():
+        if algo.status != "ready" or algo.key in existing:
             continue
+        order += 1
         inputs = {spec.name: spec.default for spec in algo.params
                   if spec.default is not None}
         created.append(repo.create_item(
             project_id,
             algorithm_key=algo.key,
             title=algo.title,
-            order_index=index,
+            order_index=order,
             inputs=inputs,
             note=algo.note,
         ))
@@ -61,7 +87,11 @@ def seed_items(ctx: AppContext, project_id: str) -> list[dict]:
 
 
 def resolve_inputs(repo: CalcRepo, item: dict, algo: Algorithm) -> tuple[dict, list[str]]:
-    """合并输入并注入上游结果；返回 (参数表, 缺失项列表)。"""
+    """合并输入并注入上游结果；返回 (参数表, 缺失项列表)。
+
+    上游注入仅接受状态为 computed/confirmed 的上游最新结果（D41）：
+    stale/failed/pending 的上游值不得当真值注入。
+    """
     params: dict[str, float] = {spec.name: spec.default for spec in algo.params
                                 if spec.default is not None}
     allowed = {spec.name for spec in algo.params}
@@ -74,7 +104,7 @@ def resolve_inputs(repo: CalcRepo, item: dict, algo: Algorithm) -> tuple[dict, l
     for dep_key in algo.depends_on:
         dep_item = repo.item_by_algorithm(item["project_id"], dep_key)
         run = repo.latest_run(dep_item["id"]) if dep_item else None
-        if run is None:
+        if run is None or dep_item["status"] not in ("computed", "confirmed"):
             missing.append(f"{algo.input_as}（来自 {dep_key}）")
             continue
         params[algo.input_as] = float(run["value"])
@@ -86,12 +116,31 @@ def resolve_inputs(repo: CalcRepo, item: dict, algo: Algorithm) -> tuple[dict, l
 
 
 def _mark_downstream_stale(repo: CalcRepo, project_id: str, algorithm_key: str,
-                           algo_map: dict[str, Algorithm]) -> None:
-    for algo in algo_map.values():
-        if algorithm_key in algo.depends_on:
-            item = repo.item_by_algorithm(project_id, algo.key)
-            if item is not None and item["status"] in ("computed", "confirmed"):
-                repo.update_item(item["id"], status="stale")
+                           graph: dict[str, list[str]]) -> None:
+    for down_key in downstream_keys(algorithm_key, graph):
+        item = repo.item_by_algorithm(project_id, down_key)
+        if item is not None and item["status"] in ("computed", "confirmed"):
+            repo.update_item(item["id"], status="stale",
+                             confirmed_by=None, confirmed_at=None)
+
+
+def _run_and_mark(db: Database, item_id: str, project_id: str, algorithm_key: str,
+                  graph: dict[str, list[str]], *, run_kwargs: dict,
+                  passed: bool) -> None:
+    """写快照 + 更新本项 + 传递闭包标下游 stale，单事务原子（D41）。"""
+    conn = db.conn()
+    repo = CalcRepo(db)
+    conn.execute("BEGIN")
+    try:
+        run = repo.add_run(item_id, project_id, **run_kwargs, passed=passed)
+        repo.update_item(item_id, status="computed", latest_run_id=run["id"],
+                         confirmed_by=None, confirmed_at=None)
+        _mark_downstream_stale(repo, project_id, algorithm_key, graph)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def compute_item(ctx: AppContext, project_id: str, item_id: str) -> dict:
@@ -124,25 +173,21 @@ def compute_item(ctx: AppContext, project_id: str, item_id: str) -> dict:
          "value": c.value, "passed": c.passed}
         for c in outcome.checks
     ]
-    run = repo.add_run(
-        item_id, project_id,
-        value=outcome.value,
-        unit=outcome.unit,
-        substituted=outcome.substituted,
-        latex=outcome.latex,
-        latex_symbolic=outcome.latex_symbolic,
-        inputs=params,
-        checks=checks,
-        passed=passed,
-    )
-    repo.update_item(item_id, status="computed", latest_run_id=run["id"])
-    _mark_downstream_stale(repo, project_id, algo.key,
-                           {algo.key: algo for algo in list_algorithms()})
+    run_kwargs = {
+        "value": outcome.value, "unit": outcome.unit, "substituted": outcome.substituted,
+        "latex": outcome.latex, "latex_symbolic": outcome.latex_symbolic,
+        "inputs": params, "checks": checks,
+    }
+    _run_and_mark(ctx.db, item_id, project_id, algo.key, _dependents_graph(),
+                  run_kwargs=run_kwargs, passed=passed)
     return item_view(repo, repo.get_item(item_id))  # type: ignore[arg-type]
 
 
 def compute_all(ctx: AppContext, project_id: str) -> dict:
-    """按注册表顺序执行全部计算项；返回 {computed, failed: [{key, code, message}]}。"""
+    """执行全部待算项（pending/stale/failed）；confirmed/computed 跳过不重跑（D41）。
+
+    返回 {computed, skipped, failed:[{key, code, message}]}。
+    """
     repo = CalcRepo(ctx.db)
     items = repo.list_items(project_id)
     if not items:
@@ -151,17 +196,21 @@ def compute_all(ctx: AppContext, project_id: str) -> dict:
 
     by_key = {item["algorithm_key"]: item for item in items}
     computed = 0
+    skipped: list[str] = []
     failed: list[dict] = []
     for algo in list_algorithms():
         item = by_key.get(algo.key)
         if item is None:
+            continue
+        if item["status"] in ("confirmed", "computed"):
+            skipped.append(algo.key)
             continue
         try:
             compute_item(ctx, project_id, item["id"])
             computed += 1
         except CalcError as exc:
             failed.append({"key": algo.key, "code": exc.code, "message": exc.message})
-    return {"computed": computed, "failed": failed}
+    return {"computed": computed, "skipped": skipped, "failed": failed}
 
 
 def item_view(repo: CalcRepo, item: dict) -> dict:
@@ -176,6 +225,8 @@ def item_view(repo: CalcRepo, item: dict) -> dict:
         "order_index": item["order_index"],
         "status": item["status"],
         "note": item["note"],
+        "confirmed_by": item.get("confirmed_by"),
+        "confirmed_at": item.get("confirmed_at"),
         "unit": algo.unit,
         "source": algo.source,
         "algorithm_status": algo.status,
