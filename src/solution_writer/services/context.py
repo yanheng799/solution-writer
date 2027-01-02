@@ -5,6 +5,7 @@
 经验召回（切片 6）：experiences=None 时按 §12.4 召回 preference+structure。
 """
 
+import logging
 import re
 import statistics
 from pathlib import Path
@@ -12,11 +13,22 @@ from pathlib import Path
 from solution_writer.app_context import AppContext
 from solution_writer.repositories.chapters import ChaptersRepo
 from solution_writer.repositories.files import FileRepo
+from solution_writer.repositories.outlines import OutlinesRepo
 from solution_writer.repositories.params import ParamsRepo
+from solution_writer.services.skills import (
+    DEFAULT_TEMPLATE_ROOT,
+    SkillStore,
+    outline_sections,
+    render_skill_block,
+)
 
-__all__ = ["assemble_writing_context", "build_outline_toc", "format_experience_block",
-           "format_params_block", "resolve_target_chars", "select_params",
-           "template_target_chars"]
+__all__ = ["assemble_writing_context", "build_outline_toc", "build_skill_block",
+           "format_experience_block", "format_params_block", "outline_sections",
+           "resolve_target_chars", "select_params", "template_target_chars"]
+
+logger = logging.getLogger(__name__)
+
+_SKILL_BUDGET = 2000
 
 _TOC_BUDGET = 1500
 _CHAPTER_NOTE_LIMIT = 300
@@ -194,6 +206,27 @@ def resolve_target_chars(ctx: AppContext, project_id: str,
     return _TARGET_FALLBACK
 
 
+def build_skill_block(ctx: AppContext, project_id: str, chapter: dict) -> str:
+    """章节 skill（任意粒度）：模板库 → 章/节命中 → 工法覆盖 → 预算内文本。
+
+    未配置模板（settings.skills_template 为空）或无大纲时安全降级为空串；
+    任何装载异常都不得阻断写作（skill 属"锦上添花"的硬规则注入）。
+    """
+    template = (ctx.settings.skills_template or "").strip()
+    if not template:
+        return ""
+    procedure = (ctx.settings.skills_procedure or "").strip() or None
+    try:
+        store = SkillStore.load(DEFAULT_TEMPLATE_ROOT, template, procedure)
+        outline = OutlinesRepo(ctx.db).get(project_id)
+        headings = outline_sections(outline["content_md"], chapter["title"]) if outline else ()
+        effective = store.resolve(chapter["title"], headings)
+        return render_skill_block(effective, budget=_SKILL_BUDGET)
+    except Exception:
+        logger.warning("skill 装载失败，按无 skill 处理", exc_info=True)
+        return ""
+
+
 async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: dict,
                                    experiences: list[dict] | None = None) -> dict:
     """切片 5 流水线装配入口：五块文本 + 截断后的本章要点 + target_chars。
@@ -217,6 +250,7 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
         ctx, project_id, chapter["order_index"] - 1)
     target = await asyncio.to_thread(resolve_target_chars, ctx, project_id, chapter)
     note = chapter.get("outline_note", "")[:_CHAPTER_NOTE_LIMIT]
+    skill_block = await asyncio.to_thread(build_skill_block, ctx, project_id, chapter)
     if experiences is None:
         experiences = await asyncio.to_thread(
             ExperiencesRepo(ctx.db).recall, project_id, ["preference", "structure"],
@@ -228,5 +262,6 @@ async def assemble_writing_context(ctx: AppContext, project_id: str, chapter: di
         "params_block": format_params_block(selected, conflict_keys),
         "summaries": summaries,
         "experience_block": format_experience_block(experiences or []),
+        "skill_block": skill_block,
         "target_chars": target,
     }

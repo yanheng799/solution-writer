@@ -42,6 +42,7 @@ _WRITING_PROMPT = """你是技术方案写作助手。目标：为「{project_na
 已确认参数（本章只可使用以下数值）：{params_block}
 前序章节摘要：{summaries}
 写作经验：{experience_block}
+本章写作规范：{skill_block}
 
 工具使用：
 - 需要资料证据时用 Grep/Glob（相对路径，基准目录为本项目 files/ 目录）与 Read（必须绝对路径，
@@ -65,7 +66,8 @@ REVIEW_PROMPT = """你是技术方案评审专家。对给定章节做一次严�
 - 资料支撑：关键结论是否有资料依据（引用串是否真实来自检索结果）；
 - 结构完整性：本章要点是否覆盖，是否有缺失小节；
 - 前后一致性：与前序章节摘要是否有冲突或重复；
-- 术语与格式：术语是否统一，表格/图片/编号是否规范。
+- 术语与格式：术语是否统一，表格/图片/编号是否规范；
+- 规范符合性：是否满足「本章写作规范」中的要求、自检项与禁用项（缺失即提出问题）。
 
 输出严格 JSON：
 {"issues":[{"severity":"high|medium|low","type":"param|structure|consistency|citation|style",
@@ -86,7 +88,8 @@ def build_writing_prompt(*, project_name: str, order_index: int, total: int,
                          level: int, title: str, outline_note: str, outline_toc: str,
                          params_block: str, summaries: str, experience_block: str,
                          target_chars: int, project_id: str, files_dir: str,
-                         rewrite_instruction: str | None = None) -> str:
+                         rewrite_instruction: str | None = None,
+                         skill_block: str = "") -> str:
     """§13.3 骨架填充；空块占位「（暂无）」；重写意见追加段（2027-01-01 裁决）。"""
     prompt = _WRITING_PROMPT.format(
         project_name=project_name, order_index=order_index, total=total,
@@ -94,6 +97,7 @@ def build_writing_prompt(*, project_name: str, order_index: int, total: int,
         outline_toc=outline_toc, params_block=_or_placeholder(params_block),
         summaries=_or_placeholder(summaries),
         experience_block=_or_placeholder(experience_block),
+        skill_block=_or_placeholder(skill_block),
         files_dir=files_dir, project_id=project_id,
         heading_prefix="#" * level, target_chars=target_chars)
     if rewrite_instruction:
@@ -103,12 +107,14 @@ def build_writing_prompt(*, project_name: str, order_index: int, total: int,
 
 
 def build_review_input(title: str, outline_note: str, content_md: str,
-                       params_block: str, experience_block: str, summaries: str) -> str:
-    """§11.5 评审输入：正文 + 要点 + 参数块 + 评审经验 + 前序摘要。"""
+                       params_block: str, experience_block: str, summaries: str,
+                       skill_block: str = "") -> str:
+    """§11.5 评审输入：正文 + 要点 + 参数块 + 评审经验 + 前序摘要 + 章节规范。"""
     return (f"章节标题：{title}\n本章要点：{_or_placeholder(outline_note)}\n\n"
             f"待评审正文：\n{content_md}\n\n"
             f"已确认参数：\n{_or_placeholder(params_block)}\n\n"
             f"评审经验：\n{_or_placeholder(experience_block)}\n\n"
+            f"本章写作规范（评审须逐条核对）：\n{_or_placeholder(skill_block)}\n\n"
             f"前序章节摘要：\n{_or_placeholder(summaries)}")
 
 
@@ -346,7 +352,8 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                 summaries=blocks["summaries"],
                 experience_block=blocks["experience_block"],
                 target_chars=blocks["target_chars"], project_id=project_id,
-                files_dir=str(files_dir.resolve()), rewrite_instruction=instruction)
+                files_dir=str(files_dir.resolve()), rewrite_instruction=instruction,
+                skill_block=blocks["skill_block"])
             publish(ctx, project_id, "chapter.started",
                     {"chapter_id": chapter_id, "order_index": chapter["order_index"],
                      "title": chapter["title"]})
@@ -382,7 +389,7 @@ async def run_chapter_generate(ctx: AppContext, project_id: str,
                     content=[{"type": "text", "text": build_review_input(
                         chapter["title"], blocks["outline_note"], content,
                         blocks["params_block"], review_experience,
-                        blocks["summaries"])}]))
+                        blocks["summaries"], blocks["skill_block"])}]))
                 ok, issues = parse_review_issues(reply.get_text_content() or "")
                 review = await asyncio.to_thread(
                     chapters.add_review, chapter_id, round_no,
