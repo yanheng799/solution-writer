@@ -59,6 +59,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
     from solution_writer.api import outline as outline_api
     from solution_writer.api import params as params_api
     from solution_writer.api import search as search_api
+    from solution_writer.api import skills as skills_api
     from solution_writer.api import sse as sse_api
 
     app.include_router(
@@ -79,6 +80,7 @@ def create_app(settings: Settings | None = None, parser_provider_factory=None,
     )
     app.include_router(experiences_api.router, prefix="/api", tags=["experiences"])
     app.include_router(document_api.router, prefix="/api", tags=["document"])
+    app.include_router(skills_api.router, prefix="/api", tags=["skills"])
 
     @app.get("/health")
     def health() -> dict:

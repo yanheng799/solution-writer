@@ -28,3 +28,6 @@ frontend/.vite/
 .env
 .env.local
 .last_run.txt
+
+# IDE（Trae 本地配置）
+.trae/

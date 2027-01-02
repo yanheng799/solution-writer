@@ -37,5 +37,8 @@ class Settings(BaseSettings):
     max_rewrites: int = 2                    # 自动重写次数上限（§11.5）
     max_continuations: int = 2               # 自动续写次数上限（§11.6）
     fts_tokenizer: str = "trigram"
+    # M4（章节 skill）：模板库名与工法覆盖目录名；模板名为空 → 不注入 skill
+    skills_template: str = ""
+    skills_procedure: str = ""
     mineru_api_token: str = Field(default="", validation_alias="MINERU_API_TOKEN")
     dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")
