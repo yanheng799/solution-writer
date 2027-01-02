@@ -210,20 +210,21 @@ export const realApi = {
 
   subscribe(pid: string, cb: (e: ProjectEvent) => void): () => void {
     const es = new EventSource(`${BASE}/projects/${pid}/events`)
+    // 与后端 event_names.EMITTED_EVENTS 对齐（D47），tests/test_sse_contract.py 把关
     const names = [
       'connected',
       'project.stage',
-      'file.created',
+      'file.parse.status',
       'file.parse.progress',
       'file.parse.completed',
       'file.parse.failed',
-      'file.deleted',
       'params.extract.started',
       'params.extract.completed',
+      'params.extract.failed',
       'params.updated',
-      'params.confirmed',
       'outline.started',
-      'outline.updated',
+      'outline.completed',
+      'outline.failed',
       'outline.confirmed',
       'chapter.started',
       'chapter.delta',
@@ -233,7 +234,6 @@ export const realApi = {
       'chapter.confirmed',
       'chapter.rechecked',
       'chapter.stale',
-      'image.updated',
       'experience.distilled',
     ]
     const handler = (ev: MessageEvent) => {
@@ -246,6 +246,8 @@ export const realApi = {
       cb({ event: (ev as MessageEvent & { type: string }).type, data })
     }
     names.forEach((n) => es.addEventListener(n, handler as EventListener))
+    // 本地断线标记（非线协议事件）：浏览器自动重连成功后由 connected 复位
+    es.onerror = () => cb({ event: 'sse.error', data: {} })
     return () => es.close()
   },
 

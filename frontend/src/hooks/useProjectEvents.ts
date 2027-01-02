@@ -19,6 +19,7 @@ export function useProjectEvents(
     setConnected(false)
     const off = api.subscribe(pid, (e) => {
       if (e.event === 'connected') setConnected(true)
+      else if (e.event === 'sse.error') setConnected(false) // 断线即复位，重连由 connected 帧恢复
       handler.current(e)
     })
     return off
