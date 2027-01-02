@@ -1,15 +1,20 @@
 # M3 详细设计：前端 + 导出
 
-> 状态：**草案，待逐项裁决**（2027-01-01 起草；确认后增补 [decisions.md](decisions.md) D36 起条目，本文随之转「已确认」）。
-> 依据：[decisions.md](decisions.md) D4/D5/D7/D14/D21/D26 · [roadmap.md](roadmap.md) M3 与待定清单 **#7（docx 导出选型与封面/页眉范围）** · [workflow.md](workflow.md)。
-> 关联：[m1-design.md](m1-design.md)（文件/图片/SSE 约定）、[m2-design.md](m2-design.md)（写作 API/状态机/SSE 事件——前端消费的唯一后端契约，本文不重复其定义）。
-> 约束：不改 M1/M2 已确认的行为语义；表结构增量全部落 `003_m3.sql`；后端不新增模型调用（导出与图片操作均为确定性逻辑）。
+> 状态：**已裁决（对齐稿）**。B1–B10 于 2027-01-01 按建议值起草，2027-01-02 经需求基线对齐复审：
+> **B1/B2 被 D46 修订**（模板 docx 从「非目标」翻转为样式底，公式走 OMML）、**B3 门禁扩展**（D41/D43/D44）、
+> **B4/B5 保留但事件须过契约门**（D47）、**B8 已落地**（M4-2 契约测试合并）、非目标中鉴权条目被 D45 修订。
+> 本文是 M3 剩余工作（图片后端、docx 导出后端）与前端多方案改造的实施设计。
+> 依据：[requirements.md](requirements.md)（需求基线 v1，最高优先）· [decisions.md](decisions.md)
+> D4/D5/D7/D14/D21/D26→D45/D36–D47 · [roadmap.md](roadmap.md) · [workflow.md](workflow.md)。
+> 关联：[m1-design.md](m1-design.md)（文件/图片/SSE 约定）、[m2-design.md](m2-design.md)（写作 API/状态机/SSE 事件——前端消费的唯一后端契约，本文不重复其定义）、[calc-design.md](calc-design.md)（计算书联动）。
+> 约束：不改 M1/M2 已确认的行为语义；M3 表结构增量自 **`005_m3.sql`** 起编
+> （003/004 已被 calc 子系统占用、`user_version` 现为 4，不得前插）；后端不新增模型调用（导出与图片操作均为确定性逻辑）。
 
 ## 1. 范围与非目标
 
 **范围内**：
 
-- **后端补位**：图片元数据列表与二进制内容端点（M1 §5.3 已设计、**未实现**——见 §5.1 缺口说明）；图片替换 / 保留 / 删除 API（D7）；docx 导出端点（D14，含封面/页眉/目录最小集）；`003_m3.sql`；SSE 新增 `image.updated` 事件。
+- **后端补位**：图片元数据列表与二进制内容端点（M1 §5.3 已设计、**未实现**——见 §5.1 缺口说明）；图片替换 / 保留 / 删除 API（D7）；docx 导出端点（D14，含封面/页眉/目录最小集）；`005_m3.sql`；SSE 新增 `image.updated` 事件（**落地时必须同步登记 `event_names.EMITTED_EVENTS` + client.ts 订阅并过 `tests/test_sse_contract.py` 契约门——D47**）。
 - **前端**：React 18 + Vite + Ant Design（D5）单页应用；项目列表与创建；项目工作台左右两栏（左阶段驱动操作面板、右文档流可编辑 + 渲染切换）；资料上传与解析状态；参数确认流程；大纲编辑/确认；逐章流式渲染与章节卡片确认（通过 / 意见重写 / 直接编辑）；stale 提示与复核；图片点击替换（上传 / 保留 / 删除）；经验条目只读查看；docx 导出下载。
 - **部署形态**：开发态 Vite dev server 代理 `/api`；生产态 FastAPI 挂载 `frontend/dist` 静态产物（D26 单进程不变）。
 
@@ -17,11 +22,11 @@
 
 - 自由对话式指令智能体（后端无 chat 编排能力；左栏为阶段驱动面板 + 章级重写意见输入，见裁决 B7）；
 - 指令驱动图片替换（自然语言定位图片，D7 明确留作后续增强）与 AI 生成图片；
-- 模板化 docx 版式（按用户 .docx 模板套打）、PDF 导出、导出样式配置界面；
+- ~~模板化 docx 版式（按用户 .docx 模板套打）~~ → **被 D46 修订回转「范围内」**：方案模板 docx 是导出**样式底**（python-docx 打开模板再渲染 blocks），附表/附件清单在模板绑定时刻解析锁定=导出契约；仍不做的是**导出样式配置界面**与 PDF 导出；
 - 经验条目编辑/删除界面（M2 §19 #5 继续挂起）；
 - 章节正文级联失效追踪（M2 §19 #3 继续挂起）；
 - 前端 E2E 自动化（Playwright 等）——M3 以 Vitest 组件/hook 测试 + 真实模型手工验收清单覆盖（B9）；
-- 多用户 / 鉴权 / 远程部署（D26 单用户本地假设不变）。
+- ~~多用户 / 鉴权 / 远程部署（D26 单用户本地假设不变）~~ → **被 D45 修订**：本轮落**最小身份**（密码登录 + users 表 + 签名 Cookie + 编制者/总工两档，三类动作服务端硬校验总工）；仍不做的是多租户、复杂权限矩阵、域账号/集群部署（§8 域账号待定 → actor 与认证来源解耦，将来只替登录端点）。登录态与用户上下文并入前端多方案/阶段改造切片。
 
 ## 2. 术语
 
@@ -32,18 +37,24 @@
 | 保留（keep） | 用户对图片不做操作——无 API 动作，前端关闭弹窗即可 |
 | 导出（export） | 已确认章节 Markdown → .docx 的确定性转换（无模型调用），含封面/页眉/目录域 |
 | 渲染态 / 编辑态 | 右栏文档流的两种视图：react-markdown 渲染 / Markdown 源码 textarea 编辑 |
-| 阶段面板 | 左栏按 `projects.stage` 切换的操作区（资料 → 参数 → 大纲 → 章节 → 导出） |
+| 阶段面板 | 左栏按**方案** `documents.stage` 切换的操作区（参数 → 计算 → 大纲 → 写作 → 导出，D43 五值；资料上传统一在标段页，方案级无 `materials` 阶段） |
 | 图片引用规范形 | `![](/api/projects/{pid}/images/<img_id>/content)`（M2 审查修订 I6 定的唯一可解析形） |
 
-## 3. 裁决总表（10 项，建议值，待确认）
+## 3. 裁决总表（10 项，已确认；与 D36–D47 冲突处以决策记录为准）
+
+> 2027-01-02 对齐结论：**B1→D46 修订**（模板 docx 翻转为样式底；pandoc/docxtpl 否决理由仍成立）、
+> **B2→D46 收口**（TOC 域确认，公式另走 OMML）、**B3→D41/D43/D44 门禁扩展**（方案级阶段 + 计算闸 + 引用版本）、
+> **B4 保留**（原位换图语义不变；`original_stored_path` 迁移随 005）、**B5→D47 加锁**（新事件必须过契约门）、
+> **B6→D36/D43 修订**（路由与阶段轴下移方案）、**B7 保留**、**B8→已随 M4-2 落地并升级为契约测试门**、
+> **B9 保留**（增补：每片合并前置=全量 pytest + ruff + SSE 契约 + tsc）、**B10→重排序**（见 §11 进度标注）。
 
 | # | 事项 | 建议裁决 | 详述 |
 |---|------|----------|------|
-| B1 | docx 选型（待定 #7） | **python-docx + markdown-it-py**：token 流驱动渲染器，支持 Markdown 子集（§6.2）；被否：pandoc（外部二进制，违背单进程自包含）、docxtpl（需预制模板，M3 无模板套打需求）、手写正则解析（嵌套 inline 不可靠） | §6 |
-| B2 | 封面/页眉/目录范围（待定 #7 / M2 §19 #6） | 最小集：封面（方案名 + 「技术方案」+ 生成日期）、页眉（方案名）、目录（Word TOC 域，打开后更新域生成）、页脚页码域；正文宋体小四、标题黑体、1.5 倍行距；不做模板版式与样式配置 | §6.3 |
-| B3 | 导出端点 | `GET /api/projects/{pid}/export/docx` 同步 200 二进制（转换秒级，无模型）；门禁与 `GET /document` 完全一致（writing/completed + 全 confirmed，空项目同文案 409）；图片缺失/已删除 → 占位文本不失败 | §6.4 |
-| B4 | 图片替换语义 | **原位换图**：`images.id` 不变 → 章节 `content_md` 引用零改动；新文件落 `data/projects/{pid}/uploads/`，`source='user_upload'`，原 `stored_path` 存入新列 `original_stored_path`；删除 = 软删（`status='deleted'`）+ 剔除各章引用；`003_m3.sql` 两列；被否：新建 images 行 + 重写正文引用（`source_file_id NOT NULL` 无归属、正文重写引入编辑语义与摘要失效，代价大） | §5 |
-| B5 | 图片操作与章节派生状态 | 图片替换/删除**不改章节 status、不重算摘要**：同步把 `summary_source_hash` 更新为新正文 hash（图片变化不影响文字摘要语义，避免 `summary_stale` 误报）；不触发经验提炼；门禁 writing/completed；新 SSE `image.updated` | §5.4 |
+| B1 | docx 选型（待定 #7） | **python-docx + markdown-it-py**：token 流驱动渲染器，支持 Markdown 子集（§6.2）；被否：pandoc（外部二进制，违背单进程自包含）、docxtpl（需预制模板，M3 无模板套打需求）、手写正则解析（嵌套 inline 不可靠）——「无模板套打」前提已被 D46 推翻，但 python-docx 选型不变（以模板 docx 为样式底仍是 python-docx） | §6 |
+| B2 | 封面/页眉/目录范围（待定 #7 / M2 §19 #6） | 最小集：封面（方案名 + 「技术方案」+ 生成日期）、页眉（方案名）、目录（Word TOC 域，打开后更新域生成）、页脚页码域；正文宋体小四、标题黑体、1.5 倍行距；~~不做模板版式与样式配置~~ → D46：模板 docx 为样式底、字体版式继承模板；公式呈现走 OMML 优先文本兜底 | §6.3 |
+| B3 | 导出端点 | `GET /api/projects/{pid}/export/docx` 同步 200 二进制（转换秒级，无模型）；门禁与 `GET /document` 完全一致（writing/completed + 全 confirmed，空项目同文案 409）；图片缺失/已删除 → 占位文本不失败。**D41/D43/D44 扩展**：阶段按**方案**判（documents.stage）；追加「被正文引用的计算项全部 confirmed 且 passed」「chapter_refs 无版本落后」「附表回填确定性校验通过」三类阻断；产物为四段式装配（D46 blocks），不再只是正文章节 | §6.4 |
+| B4 | 图片替换语义 | **原位换图**：`images.id` 不变 → 章节 `content_md` 引用零改动；新文件落 `data/projects/{pid}/uploads/`，`source='user_upload'`，原 `stored_path` 存入新列 `original_stored_path`；删除 = 软删（`status='deleted'`）+ 剔除各章引用；`005_m3_images.sql` 两列；被否：新建 images 行 + 重写正文引用（`source_file_id NOT NULL` 无归属、正文重写引入编辑语义与摘要失效，代价大） | §5 |
+| B5 | 图片操作与章节派生状态 | 图片替换/删除**不改章节 status、不重算摘要**：同步把 `summary_source_hash` 更新为新正文 hash（图片变化不影响文字摘要语义，避免 `summary_stale` 误报）；不触发经验提炼；门禁方案级 writing/completed（D43）；新 SSE `image.updated`——**属新增广播名，落地时同步登记 `event_names.py` 并过契约门（D47）** | §5.4 |
 | B6 | 前端技术细节 | TypeScript；编辑态 = 等宽 textarea（不做 WYSIWYG）；渲染态 = react-markdown + remark-gfm；路由 HashRouter（静态挂载无需 SPA fallback）；状态 = 面板级 hooks + SSE 驱动重取，不引 Redux/React Query；生产 FastAPI 挂载 dist | §7 |
 | B7 | 左栏「指令会话」形态 | 阶段驱动操作面板（上传/抽取/确认/生成/导出按钮 + 状态提示），**不是自由聊天**；章级「意见重写」经 `generate.rewrite_instruction` 承载（M2 既有契约）；被否：自由对话智能体（后端无此能力，属新里程碑） | §7.3 |
 | B8 | SSE 消费策略 | 原生 EventSource（浏览器自动重连）；每次 `connected` 到达按当前阶段重取快照资源（后端 at-most-once 无回放，重连间隙事件丢失由重取兜底）；`chapter.delta` 按 chapter_id 累积，`awaiting_confirm/failed` 到达后重取章节详情 | §7.5 |
@@ -54,7 +65,7 @@
 
 ```
 src/solution_writer/
-├── migrations/003_m3.sql            # §5.5 两列（images.original_stored_path / status）
+├── migrations/005_m3_images.sql       # §5.5 两列（images.original_stored_path / status；003/004 已被 calc 占用）
 ├── repositories/images.py           # 增：get_for_update / replace / soft_delete / 引用扫描辅助
 ├── services/
 │   ├── images.py                    # 新：替换/删除编排（单事务 + 正文引用剔除 + hash 同步）
@@ -141,10 +152,10 @@ DELETE /api/projects/{pid}/images/{img_id}
 
 导出复用：`project_not_found`(404)、`project_stage_invalid`(409)、`chapters_not_confirmed`(409，含空项目「项目暂无章节，无法生成汇总」文案——与 `GET /document` 逐字一致)。
 
-### 5.5 DDL（`003_m3.sql`，user_version 3 → 4）
+### 5.5 DDL（`005_m3_images.sql`，user_version 4 → 5）
 
 ```sql
--- 003_m3.sql — M3 图片替换/删除（docs/m3-design.md §5）
+-- 005_m3_images.sql — M3 图片替换/删除（docs/m3-design.md §5）
 ALTER TABLE images ADD COLUMN original_stored_path TEXT;   -- 首次替换时记录解析原图路径
 ALTER TABLE images ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
     CHECK (status IN ('active', 'deleted'));
@@ -156,6 +167,11 @@ ALTER TABLE images ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
 ## 6. docx 导出（B1 / B2 / B3）
 
 ### 6.1 流水线
+
+> **D46 对齐**：渲染面为 blocks（正文段/公式/附表/附件四来源，`services/document/blocks.py` 纯数据），
+> `render_docx` 只认 blocks；python-docx 以**方案模板 docx 为样式底**打开（字体/页边距/页眉页脚/标题表格
+> 样式继承模板，内置样式集降为无模板兜底）；宽附表**分节+横向页**、表头重复；附表内容由锁定数据集/
+> 计算结果按导出契约回填并过确定性校验。门禁按**方案**阶段（D43）并叠加计算闸与引用版本校验（D41/D44）。
 
 ```
 GET /api/projects/{pid}/export/docx
@@ -186,7 +202,10 @@ GET /api/projects/{pid}/export/docx
 | 其余（html_inline/html_block 等） | 降级为纯文本 run；不解析 HTML（markdown-it 关闭 html 选项，原始 HTML 按文本输出） |
 
 - 引用展示串 `[来源: …]` 是普通文本，原样保留（D12 溯源在 docx 中仍可读）。
-- 被否：完整 CommonMark 全量支持（脚注/定义列表等方案文体不会出现，渲染器复杂度不值）；LaTeX/数学公式（资料解析产物不含）。
+- 被否：完整 CommonMark 全量支持（脚注/定义列表等方案文体不会出现，渲染器复杂度不值）。
+- **公式**（**D46 修订，原「资料解析产物不含公式」不再成立**）：计算书经 blocks 的 formula block
+  进附件1，LaTeX→MathML→OMML 纯 Python 链（lxml+XSLT，无 pandoc、内网离线装）；单项转换失败降级
+  规范文本式并在导出报告留痕。正文 Markdown token 流本身仍不解析行内 LaTeX——公式只来自计算项快照。
 
 ### 6.3 封面 / 页眉 / 目录 / 页脚（最小集）
 
@@ -194,7 +213,8 @@ GET /api/projects/{pid}/export/docx
 - **页眉**：项目名（宋体小五灰色，右对齐）；封面节不显示页眉（首页不同页眉或独立节，实现取简：**封面与正文分节**，封面节无页眉页脚）。
 - **目录**：正文节前插「目录」标题（非 Heading 样式，不进目录自身）+ Word `TOC \o "1-3" \h \z \u` 域 + 提示行「（在 Word 中右键此处 → 更新域，生成目录）」；域结果缓存为空——python-docx 无法排版页码，**打开时目录为空是预期行为**，更新域后出现（B2 明示取舍；被否：LibreOffice  headless 刷新域——引入外部二进制依赖）。
 - **页脚**：`PAGE` 域页码居中（正文节）。
-- **字体**：正文宋体小四（12pt）、标题黑体（Heading 1–4 递减 16/14/13/12pt）、西文与数字 Times New Roman（`w:eastAsia` 宋体 + `w:ascii` TNR）；python-docx 需同时设 `run.font.name` 与 `rPr.rFonts` 的 eastAsia，样式级统一设置。
+- **字体（D46 后为兜底值）**：有方案模板 docx 时字体/版式一律**继承模板样式底**；下列仅无模板兜底——
+  正文宋体小四（12pt）、标题黑体（Heading 1–4 递减 16/14/13/12pt）、西文与数字 Times New Roman（`w:eastAsia` 宋体 + `w:ascii` TNR）；python-docx 需同时设 `run.font.name` 与 `rPr.rFonts` 的 eastAsia，样式级统一设置。
 
 ### 6.4 端点明细
 
@@ -202,12 +222,16 @@ GET /api/projects/{pid}/export/docx
 GET /api/projects/{pid}/export/docx
 → 200 <binary docx>
 # 项目不存在 → 404 project_not_found
-# stage ∉ {writing, completed} → 409 project_stage_invalid
+# 方案 stage ∉ {writing, completed} → 409 project_stage_invalid（按 documents.stage 判——D43）
 # 存在非 confirmed 章 → 409 chapters_not_confirmed（message 列出 title(status)）
 # 无章节 → 409 chapters_not_confirmed（message「项目暂无章节，无法生成汇总」）
+# 追加闸（D41/D44，calc 端点实现后生效）：
+#   被正文引用的计算项未全部 confirmed 且 passed → 409 calc_not_confirmed
+#   chapter_refs 存在 ref_version 落后当前 confirmed 版本 → 409 calc_number_mismatch / 引用落后
 ```
 
-门禁实现直接复用 `api/document.py` 的 `_load`/校验逻辑（抽公共守卫或同型复制，实现切片定）。
+门禁实现直接复用 `api/document.py` 的 `_load`/校验逻辑（抽公共守卫或同型复制，实现切片定）；
+阶段判定按**方案**（D43），actor/导出记录带服务端会话身份（D45）。
 
 ## 7. 前端设计（B6 / B7 / B8）
 
@@ -241,18 +265,24 @@ GET /api/projects/{pid}/export/docx
   └────────────────────────┴──────────────────────────────────────────┘
 ```
 
-### 7.3 左栏阶段面板（B7：阶段驱动，非自由聊天）
+### 7.3 左栏阶段面板（B7：阶段驱动，非自由聊天；D43 下移到方案级、五值含 calc_pending）
 
-| stage | 面板内容 | 主操作 → 后端契约 |
+> **D43 修订**：阶段轴属于**方案（document）**，五值 `params_pending → calc_pending → outline_pending →
+> writing → completed`；**无 `materials` 阶段**——资料（文件/数据集）是标段级资产，其充足性只作资源提示，
+> 不进状态机、不做门禁（上传/解析面板挂在标段页 `#/projects/:pid`，方案工作台从 params_pending 起）。
+> 下表 stage 一律指 `documents.stage`。
+
+| document.stage | 面板内容 | 主操作 → 后端契约 |
 |-------|----------|-------------------|
-| materials | 上传区（category 三选：项目资料/模板/优秀样例）+ 文件列表（parse_status 徽标、失败原因、reparse/删除） | `POST /files`（multipart）→ 202；SSE `file.*`（M1 事件）驱动状态；「开始参数抽取」→ `POST /params/extract` |
-| params_pending | 参数计数（candidate/confirmed/modified/rejected）、冲突组数、截断提示；「一键全采纳」「确认清单」（0 参数弹 ack_empty 确认；409 params_pending_items 列出未决数） | `GET /params`、`POST /params/accept-all`、`POST /params/confirm`；右栏参数表格（§7.4） |
+| （标段页·非阶段） | 上传区（category 三选：项目资料/模板/优秀样例）+ 文件列表（parse_status 徽标、失败原因、reparse/删除）+ 数据集（D38） | `POST /files`（multipart）→ 202；SSE `file.parse.status/progress/completed/failed`（M1 事件，已对齐真实广播名——M4-2）驱动状态；「开始参数抽取」→ `POST /params/extract` |
+| params_pending | 参数计数（candidate/confirmed/modified/rejected）、冲突组数、截断提示；「一键全采纳」「确认清单」（0 参数弹 ack_empty 确认；409 params_pending_items 列出未决数）；**确认需总工角色**（D45） | `GET /params`、`POST /params/accept-all`、`POST /params/confirm`；右栏参数表格（§7.4） |
+| calc_pending | 计算书导航（已算 n/m、未通过朱红点）、「全部计算」/「仅重算失效项」、逐项签核（**需总工** D45）——详见 calc-design §9.2 | `GET /calc`、`POST /calc/run-all`、`POST /calc/{id}/run`、`POST /calc/{id}/confirm`；出口硬闸=被引用项全 confirmed 且 passed（D41） |
 | outline_pending | 「生成大纲」；大纲状态/版本；「确认大纲」 | `POST /outline/generate`、`GET/PUT /outline`、`POST /outline/confirm`（409 outline_conflict 展示冲突章列表） |
 | writing | 章节导航（序号 + 标题 + 状态点）；在途 run 提示（connected.project.running）；「全部标为已复核」（stale>0 时，二次确认 → `{"confirm": true}`） | `POST /chapters/{cid}/generate`（含 rewrite_instruction/target_chars 输入）、`POST /chapters/recheck-all` |
-| completed | 导出按钮（主操作）+ 「继续编辑」提示（改参数/重生成会回落 writing） | `GET /export/docx`（浏览器直接下载：`window.location = url` 或 fetch+blob；错误体为 JSON 时用 fetch+blob 方案解析错误——**取 fetch+blob**，409 时展示 message） |
+| completed | 导出按钮（主操作）+ 「继续编辑」提示（改参数/重算/重生成会回落对应阶段——计算项 stale 退 calc_pending，章节 stale 退 writing，D43/D41） | `GET /export/docx`（**取 fetch+blob**，409 时解析 JSON message；门禁叠加计算闸与引用版本，见 §6.1/§6.4） |
 
 - busy 语义提示（M2 §19 #4 落地）：409 `project_busy/chapter_busy/params_busy/outline_busy` → antd message 展示后端 message；解析排队（M1 语义）在文件列表以「排队中」徽标呈现，写作拒绝以 toast 呈现——差异文案化。
-- 参数变更入口在 writing/completed 阶段仍可用（右栏参数视图可切回），PATCH 触发 stale 时右栏对应章节卡片出现 stale 横幅（reasons 列表：参数名 旧值→新值）+「重写」「已复核」按钮。
+- 参数变更入口在 calc_pending 之后的阶段仍可用（右栏参数视图可切回），PATCH 触发 stale 时对应计算项与引用章节卡片出现 stale 横幅（reasons：参数名 旧值→新值，或 `calc` 维度）+「重算」「重写」「已复核」按钮。
 
 ### 7.4 右栏视图
 
@@ -277,26 +307,29 @@ GET /api/projects/{pid}/export/docx
 
 | 事件 | 前端动作 |
 |------|----------|
-| `connected` | 全量快照重取（project + 当前阶段资源） |
+| `connected` | 全量快照重取（project + 当前阶段资源）；断线由本地 `sse.error` 复位 connected 态（M4-2） |
 | `project.stage` | 重取 project；阶段面板切换 |
-| `file.*`（M1） | 文件列表重取 |
-| `params.extract.*` / `params.updated` | 参数面板重取（completed 时提示冲突组/截断） |
-| `outline.*` / `outline.confirmed` | 大纲/章节列表重取 |
+| `file.parse.status` / `file.parse.progress` / `file.parse.completed` / `file.parse.failed` | 文件列表重取（真实广播名，M4-2 已清除 `file.created/deleted` 死订阅） |
+| `params.extract.started` / `params.extract.completed` / `params.extract.failed` / `params.updated` | 参数面板重取；extract 收尾事件必清 running 态（completed 时提示冲突组/截断） |
+| `outline.started` / `outline.completed` / `outline.failed` / `outline.confirmed` | 大纲/章节列表重取；completed/failed 清 running（**无 `outline.updated`——M4-2 修正的历史错名**） |
 | `chapter.started` | 该章状态置 writing、清空 delta 缓冲 |
 | `chapter.delta` | 按 chapter_id 累积缓冲（不重取 REST） |
 | `chapter.review` | 该章 issues 计数提示（详情重取可延迟到 awaiting_confirm） |
 | `chapter.awaiting_confirm` / `chapter.failed` | 重取该章详情（正文以落库为准，丢弃 delta 缓冲） |
 | `chapter.confirmed` / `chapter.rechecked` | 章节列表重取；全部 confirmed 时提示导出可用 |
 | `chapter.stale` | 该章卡片插入 reasons 横幅（列表重取） |
-| `image.updated`（新） | 图片列表 + 受影响章节详情重取 |
+| `image.updated`（**待实现，M4-2 契约门先行清除的死订阅即此名**） | 图片列表 + 受影响章节详情重取；后端图片切片落地时同步登记 `event_names.EMITTED_EVENTS`、client.ts 订阅与 useWorkspace 分发（D47） |
 | `experience.distilled` | 经验抽屉若打开则重取；否则仅计数提示 |
 | `heartbeat` | 忽略（保活） |
 
+- 本表与后端广播**逐名对账**：唯一事实源 `src/solution_writer/event_names.py`，
+  `tests/test_sse_contract.py` 断言「client.ts 订阅 == EMITTED ∪ {connected}、mock 广播 ⊆ EMITTED、
+  分发表 case ⊆ 已知事件」，每片合并前置（D47，M4-2 已落地）。
 - delta 丢失容忍：重连后 writing 章显示「生成中…」占位，等待后续 delta 或收尾事件重取（不轮询；M2 收尾必达——失败也会推 failed）。
 
 ## 8. 配置项
 
-**后端零新增配置**（导出字体/版式为内置常量；图片上传复用 `max_upload_bytes`；无新模型 purpose）。沿用 M1/M2 全部既有配置。
+**按 D46 修订**：导出改为「模板 docx 为样式底」后，字体/版式不再是内置常量，而是来自绑定的模板文件——模板的来源（内置默认模板 vs 上传/绑定入口）在导出切片（§11-2）实现时定，届时可能新增模板路径配置或绑定表字段（附表清单契约同批锁定）。图片上传复用 `max_upload_bytes`；无新模型 purpose。除此之外沿用 M1/M2 全部既有配置。
 
 前端构建期常量：API 基址 = 同源 `/api`（dev 由 Vite 代理，生产同源挂载），无运行时环境变量。
 
@@ -321,11 +354,13 @@ GET /api/projects/{pid}/export/docx
 
 **端到端（手工验收清单，真实 MinerU + DashScope key）**：见 §10。不做前端 E2E 自动化（B9 非目标）。
 
+**SSE 契约门（D47，M4-2 已并入）**：`tests/test_sse_contract.py` 以 `src/solution_writer/event_names.py` 为单一事实源，对账后端 publish / client.ts 订阅 / mock.ts 广播 / useWorkspace 分发。本文件各切片新增或改名事件（如 `image.updated`）必须先登记 EMITTED_EVENTS 并使该门全绿，作为合并前提。
+
 ## 10. 验收标准映射（对照 roadmap M3）
 
 | roadmap M3 验收 | 支撑 | 手工验收步骤 |
 |-----------------|------|--------------|
-| 端到端产出含图片的 .docx | §5/§6/§7 全链 | 上传含图 PDF → 解析 → 抽取/确认参数 → 大纲确认 → 逐章生成（正文含规范形图片引用）→ 逐章确认 → 导出 → Word 打开：封面/页眉/目录域/图片位置正确、更新域后目录出现 |
+| 端到端产出含图片的 .docx | §5/§6/§7 全链 + calc 闸（D41/D43） | 上传含图 PDF → 解析 → 抽取/确认参数 → 计算书 run-all + 逐项签核（calc_pending→outline_pending 硬闸）→ 大纲确认 → 逐章生成（正文含规范形图片引用与 {{calc:key}} 占位符，D44）→ 逐章确认 → 导出 → Word 打开：封面/页眉/目录域/图片位置正确、更新域后目录出现、calc 数值与签核计算书一致 |
 | 图片替换全流程 | §5.3 + ImageReplaceModal | 渲染态点击图片 → 上传新图 → 页面与导出均为新图；删除 → 正文引用消失、导出无该图；保留 → 无变化 |
 | 章节确认全流程 | §7.4 卡片 | 通过 / 意见重写（重写稿体现意见）/ 直接编辑后确认（摘要重算、经验提炼触发）；stale 章复核与重写 |
 | 右栏编辑全流程 | 编辑态 ⇄ 渲染态 | 大纲编辑 → 再确认；章节编辑 → 确认；全文预览 |
@@ -333,12 +368,14 @@ GET /api/projects/{pid}/export/docx
 
 ## 11. 实现切片（B10，纵向，每片一分支一 PR）
 
-1. **图片端点补位 + 替换/删除后端**：`003_m3.sql` + ImageRepo 增量 + `services/images.py` + `api/images.py` + `image.updated` SSE + 全部后端测试（§9 图片部分）。验收：curl 全链可验证（上传替换后 content 返回新图；删除后正文引用剔除）。
-2. **docx 导出后端**：`services/export.py`（markdown-it-py 渲染器 + 封面/页眉/目录）+ `api/export.py` + pyproject 增 `python-docx`、`markdown-it-py` + 转换器/导出测试。验收：对已 confirmed 项目 curl 导出，Word 打开含图含封面。
-3. **前端脚手架 + 项目列表**：Vite/TS/AntD 工程 + api client + sse hook + ProjectList（创建/重命名/删除）+ 静态挂载 + Vitest 基建。验收：`npm run dev` 走通项目 CRUD；`npm run build` 后单进程访问。
-4. **工作台骨架 + 资料/参数面板**：Workspace 两栏 + StageBadge + FilesPanel（上传/解析状态/reparse/删除）+ ParamsPanel/参数表格（编辑/采纳/拒绝/冲突组/ack_empty/confirm）。验收：真实解析 + 抽取跑通参数确认（stage 到 outline_pending）。
-5. **大纲 + 逐章写作面板**：OutlinePanel（生成/编辑/确认/冲突展示）+ ChaptersPanel/ChapterCard 六态 + 流式渲染 + issues + 意见重写 + 编辑确认 + stale/recheck/recheck-all + 经验抽屉。验收：真实模型逐章生成到 completed。
-6. **图片替换 UI + 导出 + 端到端验收**：ImageReplaceModal + 全文预览 + ExportBar（fetch+blob 下载与错误展示）+ §10 手工清单全过 + roadmap/decisions 收尾。验收：roadmap M3 两条验收全绿。
+**进度对齐（M4-0/M4-2 已并入 main）**：切片 3/4/5 的前端骨架已随 M4-0 基线冻结进 main（Workspace 两栏、FilesPanel、ParamsPanel、OutlinePanel、ChaptersPanel、ImageReplaceModal、ExportBar 均有实现，mock 驱动）；SSE 契约门（`event_names.py` + `test_sse_contract.py`，D47）已随 M4-2 并入。剩余未做：**切片 1（图片后端）与切片 2（docx 导出后端）完全未实现**（无 `api/images.py`、`api/export.py`、`services/images.py`、`services/export.py`），迁移编号从 **005** 起（003/004 已被 calc 占用）；前端已订阅 `image.updated` 但后端无广播，正好由切片 1 补位并通过契约门。
+
+1. **图片端点补位 + 替换/删除后端**：`005_m3_images.sql` + ImageRepo 增量 + `services/images.py` + `api/images.py` + `image.updated` SSE（须在 `event_names.EMITTED_EVENTS` 登记，契约门 `test_sse_contract.py` 全绿为合并前提）+ 全部后端测试（§9 图片部分）。验收：curl 全链可验证（上传替换后 content 返回新图；删除后正文引用剔除）。
+2. **docx 导出后端**：`services/export.py`（按 D46：blocks 渲染面 + 模板 docx 样式底 + 封面/页眉/TOC 域 + LaTeX→MathML→OMML 公式链与文本兜底）+ `api/export.py` + pyproject 增 `python-docx`、`markdown-it-py` + 转换器/导出测试。闸口按 D43/D41：方案 stage=completed 且 calc 全部签核方可导出。验收：对已 confirmed 方案 curl 导出，Word 打开含图含封面。
+3. **前端脚手架 + 项目列表**（已并入 main，M4-0 基线）：Vite/TS/AntD 工程 + api client + sse hook + ProjectList（创建/重命名/删除）+ 静态挂载 + Vitest 基建。验收：`npm run dev` 走通项目 CRUD；`npm run build` 后单进程访问。
+4. **工作台骨架 + 资料/参数面板**（前端已并入 main，M4-0；接真后端待切片 1 及参数层迁移）：Workspace 两栏 + StageBadge + FilesPanel（上传/解析状态/reparse/删除）+ ParamsPanel/参数表格（编辑/采纳/拒绝/冲突组/ack_empty/confirm）。验收：真实解析 + 抽取跑通参数确认（方案 stage 到 outline_pending）。
+5. **大纲 + 逐章写作面板**（前端已并入 main，M4-0；calc 环节接真见 calc 切片）：OutlinePanel（生成/编辑/确认/冲突展示）+ ChaptersPanel/ChapterCard 六态 + 流式渲染 + issues + 意见重写 + 编辑确认 + stale/recheck/recheck-all + 经验抽屉。验收：真实模型逐章生成到 completed。
+6. **图片替换 UI + 导出 + 端到端验收**（前端组件已并入 main，M4-0；本片补后端联调）：ImageReplaceModal + 全文预览 + ExportBar（fetch+blob 下载与错误展示，四段式与 calc 闸展示属剩余 UI P0）+ §10 手工清单全过 + roadmap/decisions 收尾。验收：roadmap M3 两条验收全绿。
 
 依赖：1 ← 2（导出嵌图依赖 content/stored_path 语义稳定，但技术上可并行——仍按序减小冲突）；3 ← 4 ← 5 ← 6；1/2 与 3 无代码交集可并行评审。
 
@@ -346,10 +383,10 @@ GET /api/projects/{pid}/export/docx
 
 | # | 问题 | 当前处理 | 待定时间 |
 |---|------|----------|----------|
-| 1 | TOC 域打开时为空（需用户在 Word 更新域） | B2 明示取舍 + 文档内提示行；被否 LibreOffice 刷新（外部依赖） | 确认 B2 时一并裁决 |
+| 1 | TOC 域打开时为空（需用户在 Word 更新域） | **已裁决（D46/B2）**：采用 Word TOC 域 + 文档内提示行，静态假目录与 LibreOffice 刷新均维持否决 | 已关闭 |
 | 2 | 模型偶发输出非规范形图片引用（相对 `images/…`） | 导出与前端均占位降级 + 日志；M2 提示词已约束规范形，实测频率高再议服务端归一 | 切片 6 验收时看实测 |
 | 3 | 图片删除对 confirmed 章的「编辑」语义（是否该触发经验提炼） | B5 裁决不触发（图片操作非写作偏好）；若后续认为删图是偏好信号再议 | M3 后 |
 | 4 | citations 点击定位到资料 md 的行级锚点 | M3 只打开文件 md 预览，不做行级定位 | 后续增强 |
 | 5 | 前端 E2E 自动化（Playwright） | M3 手工清单；交互稳定后补 | M3 后 |
-| 6 | 优秀样例导入的提炼触发（M2 §12.1 留给 M3 的「样例导入」交互） | M3 仅保留上传通道（category=exemplar），**不做自动提炼触发**（左栏无此入口；属经验库增强，避免 M3 范围膨胀）——需在确认时明示认可 | 确认 B7 时一并裁决 |
+| 6 | 优秀样例导入的提炼触发（M2 §12.1 留给 M3 的「样例导入」交互） | M3 仅保留上传通道（category=exemplar），**不做自动提炼触发**（左栏无此入口；属经验库增强，避免 M3 范围膨胀）——**仍开放**，D36–D47 未裁决此项 | 经验库增强轮次 |
 | 7 | 全局经验人工清理（M2 §19 #5） | 继续挂起（只读抽屉） | M3 后 |
