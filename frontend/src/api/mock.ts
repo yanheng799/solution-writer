@@ -1159,10 +1159,10 @@ export const mockApi = {
     }
     if (!FILES[pid]) FILES[pid] = []
     FILES[pid].unshift(item)
-    emit(pid, 'file.created', { file_id: item.id, parse_status: 'pending' })
+    // 上传/删除后的列表刷新由调用方 await 返回值驱动（与真后端一致，无 file.created 事件）
     setTimeout(() => {
       item.parse_status = 'parsing'
-      emit(pid, 'file.parse.progress', { file_id: item.id, parse_status: 'parsing' })
+      emit(pid, 'file.parse.status', { file_id: item.id, parse_status: 'parsing' })
     }, 900)
     setTimeout(() => {
       item.parse_status = 'completed'
@@ -1183,7 +1183,7 @@ export const mockApi = {
     f.parse_status = 'pending'
     f.parse_error_code = null
     f.parse_error_message = null
-    emit(pid, 'file.parse.progress', { file_id: fid, parse_status: 'pending' })
+    emit(pid, 'file.parse.status', { file_id: fid, parse_status: 'pending' })
   },
 
   async deleteFile(pid: string, fid: string): Promise<void> {
@@ -1194,7 +1194,6 @@ export const mockApi = {
     if (['pending', 'uploaded', 'submitted', 'parsing'].includes(f.parse_status))
       throw new ApiError(409, 'file_busy', '文件解析非终态，不能删除')
     FILES[pid] = list.filter((x) => x.id !== fid)
-    emit(pid, 'file.deleted', { file_id: fid })
   },
 
   async fileMarkdown(_pid: string, fid: string): Promise<string> {
@@ -1314,7 +1313,6 @@ export const mockApi = {
       throw new ApiError(409, 'params_empty', '0 条可注入参数，须显式 ack_empty 确认')
     stages[pid] = 'outline_pending'
     emit(pid, 'project.stage', { stage: 'outline_pending' })
-    emit(pid, 'params.confirmed', { confirmed: injectable })
   },
 
   async getOutline(pid: string): Promise<Outline | null> {
@@ -1340,7 +1338,7 @@ export const mockApi = {
         updated_at: new Date().toISOString(),
       }
       running[pid] = null
-      emit(pid, 'outline.updated', { version: OUTLINES[pid]!.version })
+      emit(pid, 'outline.completed', { version: OUTLINES[pid]!.version })
     })
   },
 
@@ -1354,7 +1352,7 @@ export const mockApi = {
       version: cur?.version ?? 1,
       updated_at: new Date().toISOString(),
     }
-    emit(pid, 'outline.updated', { version: OUTLINES[pid]!.version })
+    // 与真后端一致：手动保存不广播事件，由调用方 await 后自行刷新
   },
 
   async confirmOutline(pid: string): Promise<void> {
@@ -1516,7 +1514,7 @@ export const mockApi = {
     if (!ok) throw new ApiError(415, 'unsupported_type', '仅支持 jpg/jpeg/png/gif/bmp')
     img.source = 'user_upload'
     img.zip_entry_name = `uploads/${file.name}`
-    emit(pid, 'image.updated', { image_id: imgId, action: 'replaced' })
+    // 真后端无 image 事件：替换后由弹窗 await 自行刷新
   },
 
   async deleteImage(pid: string, imgId: string): Promise<void> {
@@ -1531,7 +1529,9 @@ export const mockApi = {
       c.content_md = c.content_md.replace(new RegExp(`^!\\[[^\\]]*\\]\\([^)]*${imgId}[^)]*\\)\\s*$\\n?`, 'gm'), '')
       if (c.content_md !== before) affected.push(c.id)
     })
-    emit(pid, 'image.updated', { image_id: imgId, action: 'deleted', chapter_ids: affected })
+    // 删除波及章节正文：走合法契约事件逐章通知（无 image.updated 这种私有名）
+    affected.forEach((cid) =>
+      emit(pid, 'chapter.stale', { chapter_id: cid, reasons: ['image_deleted'] }))
   },
 
   async getDocument(pid: string): Promise<string> {

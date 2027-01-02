@@ -192,11 +192,10 @@ export function useWorkspace(pid: string | undefined): WorkspaceData {
         void refreshChapters()
         void refreshParams()
         break
-      case 'file.created':
+      case 'file.parse.status':
       case 'file.parse.progress':
       case 'file.parse.completed':
       case 'file.parse.failed':
-      case 'file.deleted':
         void refreshFiles()
         break
       case 'params.extract.started':
@@ -207,20 +206,24 @@ export function useWorkspace(pid: string | undefined): WorkspaceData {
         void refreshParams()
         void refreshProject()
         break
+      case 'params.extract.failed':
+        setRunning(null)
+        void refreshProject()
+        break
       case 'params.updated':
         void refreshParams()
         void refreshChapters()
         break
-      case 'params.confirmed':
-        void refreshProject()
-        void refreshParams()
-        break
       case 'outline.started':
         setRunning({ run_id: 'outline', kind: 'outline', chapter_id: null })
         break
-      case 'outline.updated':
+      case 'outline.completed':
         setRunning(null)
         void refreshOutline()
+        break
+      case 'outline.failed':
+        setRunning(null)
+        void refreshProject()
         break
       case 'outline.confirmed':
         void refreshOutline()
@@ -260,10 +263,6 @@ export function useWorkspace(pid: string | undefined): WorkspaceData {
         void refreshProject()
         break
       case 'chapter.stale':
-        void refreshChapters()
-        break
-      case 'image.updated':
-        void refreshImages()
         void refreshChapters()
         break
       case 'experience.distilled':
