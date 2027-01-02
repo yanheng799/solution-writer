@@ -1,9 +1,14 @@
 """迁移与 db 层测试：文件库上验证 WAL、user_version、表结构与 FTS 触发器。"""
 
 
-from solution_writer.db import init_db
+from solution_writer.db import _MIGRATIONS_DIR, init_db
 
 T = "2026-12-28T00:00:00Z"
+
+
+def _expected_version() -> int:
+    """全量应用后的 user_version = 迁移文件数（版本号 = 序号 + 1）。"""
+    return len(list(_MIGRATIONS_DIR.glob("*.sql")))
 
 
 def _tables(db) -> set[str]:
@@ -17,7 +22,7 @@ def test_init_db_applies_migration_on_file_db(tmp_path):
     db = init_db(tmp_path / "data" / "test.db")
     conn = db.conn()
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == _expected_version()
     tables = _tables(db)
     assert {"projects", "source_files", "chunks", "chunks_fts", "images", "app_meta"} <= tables
 
@@ -26,7 +31,7 @@ def test_init_db_is_idempotent(tmp_path):
     path = tmp_path / "data" / "test.db"
     init_db(path)
     db = init_db(path)  # 二次初始化不报错、不重复应用
-    assert db.conn().execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn().execute("PRAGMA user_version").fetchone()[0] == _expected_version()
 
 
 def test_failed_migration_rolls_back_and_closes_transaction(tmp_path):
@@ -160,7 +165,7 @@ def _experience(db, *, scope="project", project_id=None, category="preference",
 
 def test_m2_migration_user_version_current(m2):
     db, _ = m2
-    assert db.conn().execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn().execute("PRAGMA user_version").fetchone()[0] == _expected_version()
     tables = _tables(db)
     assert {"param_items", "outlines", "chapters", "chapter_reviews",
             "chapter_rollups", "writing_runs", "experiences",
@@ -300,7 +305,7 @@ def test_migration_idempotent_on_reapply(m2):
     from solution_writer.db import init_db
     # 对同一文件库再次 init_db（幂等）
     db2 = init_db(db._path if hasattr(db, "_path") else Path("./data/x.db"))
-    assert db2.conn().execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db2.conn().execute("PRAGMA user_version").fetchone()[0] == _expected_version()
 
 
 def test_chapter_target_chars_nullable_and_positive(m2):
